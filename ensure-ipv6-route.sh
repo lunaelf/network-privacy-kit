@@ -1,0 +1,210 @@
+#!/bin/bash
+set -euo pipefail
+
+# Automatically maintain:
+# 1) A global (non-scoped) IPv6 route for 2000::/3 via the active physical
+#    interface's IPv6 gateway on macOS when a VPN (such as Shadowrocket)
+#    demotes the physical IPv6 default route to scoped (UGcIg).
+# 2) A macOS pf anchor ("com.local.ipv6-guard") that restricts outbound
+#    2000::/3 TCP/UDP on that physical interface to UID 0 (root, i.e. the
+#    Tailscale system extension), preventing browsers and user apps from
+#    leaking real IPv6 traffic/WebRTC/DNS outside the VPN.
+#
+# When no VPN is demoting the physical IPv6 default route, both the 2000::/3
+# route and the pf guard are automatically cleared so normal dual-stack IPv6
+# works uninterrupted.
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+fi
+
+PF_ANCHOR="com.local.ipv6-guard"
+PF_ANCHOR_FILE="/etc/pf.anchors/${PF_ANCHOR}"
+LOG_FILE="/var/log/ensure-ipv6-route.log"
+
+log() {
+  echo "$(/bin/date '+%Y-%m-%d %H:%M:%S') [ensure-ipv6-route] $*"
+  # Keep log file bounded when running as LaunchDaemon
+  if [[ "$DRY_RUN" -eq 0 && -w "$LOG_FILE" ]]; then
+    local lines
+    lines="$(/usr/bin/wc -l < "$LOG_FILE" 2>/dev/null || echo 0)"
+    if (( lines > 500 )); then
+      local tmp="${LOG_FILE}.tmp.$$"
+      /usr/bin/tail -n 200 "$LOG_FILE" > "$tmp" && /bin/mv -f "$tmp" "$LOG_FILE" || true
+    fi
+  fi
+}
+
+# Build candidate physical interfaces (en*) ordered by macOS Service Order from
+# scutil --nwi first, then fall back to any remaining en* with a fe80:: IPv6
+# default route in netstat.
+CANDIDATE_IFS=()
+while read -r iface; do
+  [[ -z "$iface" ]] && continue
+  CANDIDATE_IFS+=("$iface")
+done < <(
+  {
+    /usr/sbin/scutil --nwi 2>/dev/null | /usr/bin/awk '
+      /^Network interfaces:/ {
+        for (i = 3; i <= NF; i++) {
+          if ($i ~ /^en[0-9]+$/) print $i
+        }
+      }
+    '
+    /usr/sbin/netstat -rn -f inet6 | /usr/bin/awk '
+      $1 == "default" && $2 ~ /^fe80::/ && $4 ~ /^en[0-9]+$/ {
+        print $4
+      }
+    '
+  } | /usr/bin/awk '!seen[$0]++'
+)
+
+TARGET_GW=""
+TARGET_IF=""
+TARGET_DEFAULT_FLAGS=""
+
+for iface in ${CANDIDATE_IFS[@]+"${CANDIDATE_IFS[@]}"}; do
+  if_info="$(/sbin/ifconfig "$iface" 2>/dev/null || true)"
+  # Require interface link active
+  echo "$if_info" | /usr/bin/grep -q 'status: active' || continue
+  # Require at least one non-deprecated, non-tentative, non-duplicated global unicast IPv6 (2000::/3)
+  echo "$if_info" | /usr/bin/awk '
+    /inet6 [23][0-9a-fA-F]{3}:/ && !/deprecated/ && !/tentative/ && !/duplicated/ {
+      found = 1
+      exit
+    }
+    END { exit !found }
+  ' || continue
+
+  # Find its fe80:: IPv6 default route and flags
+  gw_and_flags="$(
+    /usr/sbin/netstat -rn -f inet6 | /usr/bin/awk -v target="$iface" '
+      $1 == "default" && $2 ~ /^fe80::/ && $4 == target {
+        print $2, $3
+        exit
+      }
+    '
+  )"
+  [[ -z "$gw_and_flags" ]] && continue
+
+  TARGET_IF="$iface"
+  TARGET_GW="${gw_and_flags%% *}"
+  TARGET_DEFAULT_FLAGS="${gw_and_flags#* }"
+  break
+done
+
+# Inspect current non-scoped 2000::/3 route (if any)
+CURRENT_ROUTE="$(
+  /usr/sbin/netstat -rn -f inet6 | /usr/bin/awk '
+    $1 == "2000::/3" && $3 !~ /I/ {
+      print $2, $4
+      exit
+    }
+  '
+)"
+
+# Inspect current pf anchor rules (if pf is accessible)
+CURRENT_PF_RULES="$(/sbin/pfctl -a "$PF_ANCHOR" -s rules 2>/dev/null || true)"
+
+clear_pf_guard() {
+  local reason="$1"
+  if [[ -n "$CURRENT_PF_RULES" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: would flush pf anchor $PF_ANCHOR ($reason)"
+    else
+      /sbin/pfctl -a "$PF_ANCHOR" -F rules >/dev/null 2>&1 || true
+      : > "$PF_ANCHOR_FILE" 2>/dev/null || true
+      log "Flushed pf anchor $PF_ANCHOR ($reason)"
+    fi
+  fi
+}
+
+ensure_pf_guard() {
+  local iface="$1"
+  local desired_rules
+  desired_rules="$(cat <<EOF
+pass out quick on ${iface} inet6 proto tcp from any to 2000::/3 user = 0 flags S/SA keep state
+pass out quick on ${iface} inet6 proto udp from any to 2000::/3 user = 0 keep state
+block return out quick on ${iface} inet6 proto tcp from any to 2000::/3
+block return out quick on ${iface} inet6 proto udp from any to 2000::/3
+EOF
+)"
+
+  local pf_enabled=0
+  if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'; then
+    pf_enabled=1
+  fi
+
+  if [[ "$CURRENT_PF_RULES" == "$desired_rules" && "$pf_enabled" -eq 1 ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: pf anchor $PF_ANCHOR already active for $iface"
+    fi
+    return 0
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: would load pf anchor $PF_ANCHOR for $iface (root-only 2000::/3 TCP/UDP) and ensure pf enabled"
+    return 0
+  fi
+
+  if [[ ! -f "$PF_ANCHOR_FILE" ]] && [[ -d /etc/pf.anchors ]]; then
+    : > "$PF_ANCHOR_FILE"
+  fi
+  printf '%s\n' "$desired_rules" > "$PF_ANCHOR_FILE"
+  /sbin/pfctl -a "$PF_ANCHOR" -f "$PF_ANCHOR_FILE" >/dev/null 2>&1
+  if [[ "$pf_enabled" -eq 0 ]]; then
+    /sbin/pfctl -E >/dev/null 2>&1 || true
+  fi
+  log "Enabled pf IPv6 guard on $iface (allow root / Tailscale only for 2000::/3 TCP/UDP)"
+}
+
+# Case 1: No active physical interface with valid global IPv6
+if [[ -z "$TARGET_GW" ]]; then
+  if [[ -n "$CURRENT_ROUTE" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: would delete stale 2000::/3 route ($CURRENT_ROUTE)"
+    else
+      /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
+      log "Removed stale 2000::/3 route (no active valid global IPv6 on en*)"
+    fi
+  elif [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: no active valid global IPv6 on en*, nothing to do"
+  fi
+  clear_pf_guard "no active global IPv6"
+  exit 0
+fi
+
+# Case 2: Physical interface IPv6 default route is NOT scoped (VPN is OFF)
+if [[ "$TARGET_DEFAULT_FLAGS" != *I* ]]; then
+  if [[ -n "$CURRENT_ROUTE" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: physical $TARGET_IF has non-scoped default ($TARGET_DEFAULT_FLAGS); would delete 2000::/3"
+    else
+      /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
+      log "Removed 2000::/3 route (VPN inactive; $TARGET_IF has non-scoped default)"
+    fi
+  elif [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: VPN inactive ($TARGET_IF default flags: $TARGET_DEFAULT_FLAGS), nothing to do"
+  fi
+  clear_pf_guard "VPN inactive"
+  exit 0
+fi
+
+# Case 3: VPN is active and demoted physical IPv6 default route to scoped (I)
+DESIRED_ROUTE="$TARGET_GW $TARGET_IF"
+if [[ "$CURRENT_ROUTE" == "$DESIRED_ROUTE" ]]; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: 2000::/3 already points to $DESIRED_ROUTE"
+  fi
+else
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: would set 2000::/3 -> $TARGET_GW (via $TARGET_IF)"
+  else
+    /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
+    /sbin/route -n add -inet6 2000::/3 "$TARGET_GW" >/dev/null
+    log "Updated 2000::/3 -> $TARGET_GW (via $TARGET_IF)"
+  fi
+fi
+
+ensure_pf_guard "$TARGET_IF"

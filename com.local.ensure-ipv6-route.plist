@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.ensure-ipv6-route</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/libexec/ensure-ipv6-route.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StartInterval</key>
+  <integer>60</integer>
+
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+
+  <key>WatchPaths</key>
+  <array>
+    <string>/var/run/resolv.conf</string>
+    <string>/Library/Preferences/SystemConfiguration/preferences.plist</string>
+    <string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>
+    <string>/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist</string>
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/ensure-ipv6-route.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/ensure-ipv6-route.log</string>
+</dict>
+</plist>

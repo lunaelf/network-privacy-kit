@@ -1,0 +1,57 @@
+#!name=DNS & WebRTC Protection (iOS)
+#!desc=Split DoH, full UDP 53 DNS hijack, STUN/TURN proxy routing, and Shadowrocket built-in Tailscale routing.
+
+[General]
+# Send default DNS queries through the default proxy node (anti-DNS-leak).
+dns-server = https://1.1.1.1/dns-query#proxy
+
+# Use domestic IP-based encrypted DNS for DIRECT rules.
+direct-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+
+# Keep fallback DNS queries on the proxy.
+fallback-dns-server = https://8.8.8.8/dns-query#proxy
+
+# Do not use plaintext system DNS for direct domains.
+dns-direct-system = false
+
+# Resolve proxy server hostnames before the proxy is established.
+proxy-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+
+# Hijack all external plaintext UDP 53 DNS queries into Shadowrocket's split DoH engine.
+hijack-dns = *:53
+
+# Keep Shadowrocket DNS IPv4-only so Safari/apps do not leak IPv6.
+ipv6 = false
+
+# Reject unsupported UDP forwarding instead of silently falling back to DIRECT.
+udp-policy-not-supported-behaviour = REJECT
+
+# Clear any STUN spoofing from base config so real STUN UDP flows through PROXY rules.
+stun-response-ip =
+stun-response-ipv6 =
+
+[Host]
+# Static mapping for Tailnet Macs: 0ms lookup, zero DNS leak, no MagicDNS dependency.
+my-mac-mini.tailxxxxxx.ts.net = 100.64.0.10
+my-macbook.tailxxxxxx.ts.net = 100.64.0.11
+
+# Override base config's plaintext server:system for Apple/iCloud and keep Apple CDN on domestic encrypted DoH.
+*.apple.com = server:https://223.5.5.5/dns-query
+*.icloud.com = server:https://223.5.5.5/dns-query
+*.cdn-apple.com = server:https://223.5.5.5/dns-query
+*.aaplimg.com = server:https://223.5.5.5/dns-query
+*.mzstatic.com = server:https://223.5.5.5/dns-query
+
+[Rule]
+# Route Tailnet traffic via Shadowrocket's built-in TAILSCALE outbound (remove these 3 lines if not using built-in Tailscale).
+DOMAIN-SUFFIX,ts.net,TAILSCALE
+IP-CIDR,100.64.0.0/10,TAILSCALE,no-resolve
+IP-CIDR6,fd7a:115c:a1e0::/48,TAILSCALE,no-resolve
+
+# Route WebRTC STUN/TURN traffic through PROXY so WebRTC works cleanly and matches proxy exit IP.
+AND,((PROTOCOL,UDP),(DST-PORT,3478)),PROXY
+AND,((PROTOCOL,UDP),(DST-PORT,19302)),PROXY
+AND,((PROTOCOL,UDP),(DST-PORT,5349)),PROXY
+AND,((PROTOCOL,TCP),(DST-PORT,5349)),PROXY
+DOMAIN-KEYWORD,stun,PROXY
+DOMAIN-KEYWORD,turn,PROXY

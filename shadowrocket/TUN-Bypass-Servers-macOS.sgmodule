@@ -1,0 +1,14 @@
+#!name=TUN Bypass Servers (macOS)
+#!desc=Exclude specific server IPs from Shadowrocket TUN (utun*) on macOS so SSH/Ansible traffic routes directly via the physical interface without disabling TUN.
+
+[General]
+# Append target server IPs to tun-excluded-routes so macOS routes them directly via en* instead of utun*.
+# Do NOT include 100.64.0.0/10 here (would break Tailscale utun* routing).
+tun-excluded-routes = %APPEND% 203.0.113.10/32
+
+# Also bypass proxy handling for these server IPs.
+skip-proxy = %APPEND% 203.0.113.10
+
+[Rule]
+# Defense-in-depth DIRECT rule if any traffic to these IPs still enters Shadowrocket.
+IP-CIDR,203.0.113.10/32,DIRECT,no-resolve

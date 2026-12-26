@@ -1,0 +1,60 @@
+#!name=DNS & WebRTC Protection
+#!desc=Split DoH (CN IP DoH for direct/Apple, proxied DoH for default), full UDP 53 DNS hijack, STUN/TURN proxy routing, and Tailscale MagicDNS/CGNAT compatibility.
+
+[General]
+# Send default DNS queries through the default proxy node (anti-DNS-leak).
+dns-server = https://1.1.1.1/dns-query#proxy
+
+# Use domestic IP-based encrypted DNS (no bootstrap domain needed, dual-provider redundancy) for DIRECT rules.
+direct-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+
+# Keep fallback DNS queries on the proxy.
+fallback-dns-server = https://8.8.8.8/dns-query#proxy
+
+# Do not use plaintext system DNS for direct domains.
+dns-direct-system = false
+
+# Resolve proxy server hostnames before the proxy is established (IP-based DoH, no bootstrap dependency).
+proxy-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+
+# Hijack all external plaintext UDP 53 DNS queries into Shadowrocket's split DoH engine.
+hijack-dns = *:53
+
+# Keep Shadowrocket DNS IPv4-only so browsers do not leak IPv6 STUN;
+# Official Tailscale (root) still gets native IPv6 P2P via 2000::/3 + pf isolation.
+ipv6 = false
+
+# Keep Tailscale MagicDNS out of Fake-IP so *.ts.net resolves cleanly via /etc/resolver/ts.net.
+always-real-ip = *.ts.net
+
+# Note: Do NOT add 100.64.0.0/10 to tun-excluded-routes on macOS, because NEPacketTunnelProvider
+# routes tun-excluded-routes to the physical gateway (en*) and demotes Tailscale's utun route to scoped.
+skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, localhost, *.local, *.ts.net, captive.apple.com, *.ccb.com, *.abchina.com.cn, *.psbc.com, www.baidu.com, www.163.com
+
+# Reject unsupported UDP forwarding instead of silently falling back to DIRECT.
+udp-policy-not-supported-behaviour = REJECT
+
+# Clear any STUN spoofing from base config so real STUN UDP flows through PROXY rules.
+stun-response-ip =
+stun-response-ipv6 =
+
+[Host]
+# Override base config's plaintext server:system for Apple/iCloud and keep Apple CDN on domestic encrypted DoH.
+*.apple.com = server:https://223.5.5.5/dns-query
+*.icloud.com = server:https://223.5.5.5/dns-query
+*.cdn-apple.com = server:https://223.5.5.5/dns-query
+*.aaplimg.com = server:https://223.5.5.5/dns-query
+*.mzstatic.com = server:https://223.5.5.5/dns-query
+
+[Rule]
+# Never proxy Tailscale overlay traffic.
+IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve
+
+# Route WebRTC STUN/TURN traffic through PROXY so WebRTC works cleanly and matches proxy exit IP.
+AND,((PROTOCOL,UDP),(DST-PORT,3478)),PROXY
+AND,((PROTOCOL,UDP),(DST-PORT,19302)),PROXY
+AND,((PROTOCOL,UDP),(DST-PORT,5349)),PROXY
+AND,((PROTOCOL,TCP),(DST-PORT,5349)),PROXY
+DOMAIN-KEYWORD,stun,PROXY
+DOMAIN-KEYWORD,turn,PROXY

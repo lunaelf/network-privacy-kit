@@ -1,0 +1,166 @@
+# network-privacy-kit
+
+多端（macOS / iOS）网络防泄漏与 **Shadowrocket + Tailscale + 原生 IPv6** 双栈共存配置套件，包含系统守护脚本、Shadowrocket 模块与完整操作文档。
+
+## 核心设计目标
+
+1. **严格防 DNS 泄漏**：默认/海外域名经代理走加密 DoH（`1.1.1.1#proxy` / `8.8.8.8#proxy`），直连规则走国内 IP 加密 DoH（`223.5.5.5` / `1.12.12.12`），全量劫持明文 UDP 53（`hijack-dns = *:53`），关闭系统明文 DNS 回退。
+2. **严格防 WebRTC 与 IPv6 泄漏**：
+   - Shadowrocket 保持 `ipv6 = false`，WebRTC STUN/TURN（UDP `3478`/`19302`/`5349`、TCP `5349`、`stun`/`turn` 域名）全部走 `PROXY`；不支持 UDP 的节点直接 `REJECT`，不静默回退 `DIRECT`。
+   - macOS 开启 VPN 时，通过 `pf` 锚点 `com.local.ipv6-guard` **仅放行 `root`（UID 0，即 Tailscale 系统扩展）访问公网 IPv6（`2000::/3`）**，拦截所有普通用户进程（浏览器、桌面 App、`mDNSResponder` 等）直连公网 IPv6，从系统层杜绝 IPv6 字面量探测与 IPv6 WebRTC 泄漏。
+3. **24/7 系统层 Claude/Anthropic 防直连兜底（`com.local.claude-guard`）**：
+   - 通过独立常驻 `pf` 锚点 `com.local.claude-guard`（在 `/etc/pf.conf` 中位于 `com.local.ipv6-guard` 之前），仅放行 `lo0` 与 `utun*`（Shadowrocket / Tailscale 隧道）访问 `<claude_blocked>`，**永久阻断**所有物理网卡（`en*` 等）对 Anthropic/Claude IPv4 + IPv6 的直连出站（即时返回 TCP RST / ICMP Unreachable）。
+   - 覆盖 Anthropic 官方 `AS399358` 全量静态网段（`160.79.104.0/21`、`153.61.208.0/20`、`38.46.212.0/24`、`38.84.152.0/24`、`209.249.57.0/24`、`2607:6bc0::/32`）以及通过加密 DoH 定期同步的非 AS399358 端点（如 `downloads.claude.ai`、`anthropic.auth0.com`），并过滤私网/FakeIP/Tailscale 地址。
+   - **零窗口期、零副作用**：即使在开机阶段、休眠唤醒、切 Wi-Fi、Shadowrocket `PacketTunnel` 崩溃重启或手动断开 VPN 期间，规则也始终在内核态生效（不会随 VPN 断开清空），覆盖浏览器、Claude Desktop、Claude Code CLI 与所有后台进程；同时不影响 Shadowrocket `DIRECT` 国内直连、Tailscale P2P 与代理节点切换。
+4. **Tailscale 原生双栈 P2P + MagicDNS 无冲突**：
+   - macOS 上通过 `ensure-ipv6-route.sh` 在 VPN 降级物理口 IPv6 默认路由为 scoped（`UGcIg`）时动态维护 `2000::/3 -> fe80::...%en*`，使 Tailscale 系统扩展保留原生公网 IPv4 + IPv6 P2P 打洞能力；关闭 VPN 时自动撤回 `2000::/3` 并清空 `pf` 规则，恢复正常双栈。
+   - 关闭 Tailscale 全局 DNS 接管（`--accept-dns=false`），仅通过 macOS 原生 `/etc/resolver/ts.net` 将 `*.ts.net` 定向到 `100.100.100.100`，零全局 DNS 干扰。
+
+---
+
+## 目录结构
+
+| 文件 | 说明 |
+| :--- | :--- |
+| `claude-pf-guard.sh` | 24/7 常驻 `pf` 锚点 `com.local.claude-guard` 管理脚本（阻断非隧道直连 Claude/Anthropic，支持 `status`/`test`/`on`/`off`/`sync`） |
+| `com.local.claude-guard.plist` | `claude-pf-guard.sh` 的 macOS `LaunchDaemon`（开机即启用 `pf`、每 6 小时 DoH 增量刷新） |
+| `ensure-ipv6-route.sh` | 动态维护 `2000::/3` 路由与 `pf` 锚点 `com.local.ipv6-guard` 的核心脚本（支持 `--dry-run`） |
+| `com.local.ensure-ipv6-route.plist` | macOS `LaunchDaemon` 配置（`StartInterval=60s` + `WatchPaths` 事件即时触发） |
+| `install.sh` | 一键安装脚本（配置 `/etc/pf.conf` 双锚点、去 quarantine 属性、注册并启动两个守护进程、安装 `claude-guard` 命令） |
+| `uninstall.sh` | 一键卸载脚本（停止守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点） |
+| `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块 |
+| `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule` | macOS 版 Shadowrocket 服务器直连模块（通过 `tun-excluded-routes` 绕过 `utun*`，可与防泄漏模块同时启用） |
+| `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule` | iOS 版 Shadowrocket 防泄漏模块（含内置 `TAILSCALE` 出口与静态 `[Host]` 映射） |
+
+---
+
+## 一、路由器与家庭网络拓扑
+
+当前家庭拓扑为：**中国电信光猫（`192.168.1.1`）→ 华硕路由器（`192.168.50.1`）→ 内网设备**。
+
+- **光猫路由模式下**：华硕路由器 **IPv6 连接类型需设为 `Passthrough`（穿透模式）**，由光猫直接向局域网设备下发最新 `/64` 前缀（避免二级路由 DHCPv6-PD 前缀过期僵死或回程路由不通）。
+- **进阶优化（推荐长期方案）**：将**光猫改为桥接（Bridge）**，由华硕路由器直接 **PPPoE 拨号**（IPv6 选 `Native` + `DHCP-PD` + `Stateless`）。可同时消除双层 NAT（电信公网 IPv4 直接落到华硕 WAN）与 IPv6 二级转发问题，外网连回家里的 Tailscale IPv4 P2P 成功率会更高。
+
+---
+
+## 二、macOS 配置步骤（Mac mini & MacBook Pro 通用）
+
+`ensure-ipv6-route.sh` 会自动按 `scutil --nwi` 系统网卡优先级选择当前活跃的物理网卡（Mac mini 的 `en1` 或 MacBook Pro 的 `en0` / 外接网卡），无需针对机型改代码。
+
+### 1. 前提检查：确认安装的是 Tailscale 官网版（Standalone）
+
+```bash
+ps -eo uid,user,comm | grep -i tailscale | grep -v grep
+```
+
+- 必须看到 **`root`（UID 0）** 运行 `io.tailscale.ipn.macsys.network-extension`。
+- 如果是 Mac App Store 沙盒版（以普通用户 UID 501 运行 `IPNExtension`），`pf` 的 `user = 0` 规则会把 Tailscale 自身 IPv6 一并拦掉，需先更换为官网 Standalone 版。
+
+### 2. 安装 IPv6 路由与 `pf` 隔离守护进程
+
+```bash
+sudo bash install.sh
+```
+
+### 3. 配置 Tailscale DNS 与 macOS 原生 `*.ts.net` 分流
+
+```bash
+# 关闭 Tailscale 接管全局 DNS，避免与 Shadowrocket 冲突
+tailscale set --accept-dns=false
+
+# 仅对 *.ts.net 走 Tailscale MagicDNS（零全局 DNS 泄漏）
+sudo mkdir -p /etc/resolver
+printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
+```
+
+### 4. 配置 Shadowrocket Module
+
+1. 打开 Shadowrocket → **配置 → 模块**，导入或粘贴 `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule`。
+2. 启用该模块（若直接修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`）。
+3. 断开并重新连接一次 Shadowrocket。
+
+### 5. 终端与浏览器验收
+
+在终端运行：
+
+```bash
+# 1. Tailscale 100.64/10 路由应独占 utun*（Flags 为 UCS，不指向 en*）
+netstat -rn -f inet | grep '^100\.'
+
+# 2. MagicDNS 秒解析并直连对端 Mac
+ping -c 1 -W 1000 your-mac.tailxxxxxx.ts.net | head -n 2
+
+# 3. 外部明文 UDP 53 均应被劫持返回 198.18.0.x
+dig +time=2 +tries=1 @9.9.9.9 google.com A +short
+dig +time=2 +tries=1 @223.5.5.5 google.com A +short
+
+# 4. 非 root 公网 IPv6 应 1ms 内被 pf 拒绝（Connection refused）
+curl -6 -g --max-time 2 'https://[2400:3200::1]/' 2>&1 || true
+
+# 5. 检查 2000::/3 路由与 4 条 pf 规则
+netstat -rn -f inet6 | grep '^2000::/3'
+sudo pfctl -a com.local.ipv6-guard -s rules
+
+# 6. 验证 root（Tailscale）仍具原生 IPv6 能力
+sudo tailscale netcheck | head -n 15
+
+# 7. 验证 Claude/Anthropic 防直连兜底（直连物理网卡秒拒，走 Shadowrocket 正常）
+claude-guard test
+sudo claude-guard status
+```
+
+> 如需临时关闭或恢复 Claude 防直连规则（无需卸载）：
+> - 暂停：`sudo claude-guard off`
+> - 恢复：`sudo claude-guard on`
+> - 查看守护日志：`tail -n 50 /var/log/claude-pf-guard.log`
+
+在浏览器访问以下页面确认无泄漏：
+- `https://browserleaks.com/dns`：仅显示代理出口侧 Cloudflare DNS，无国内 ISP / 阿里 / 腾讯 DNS。
+- `https://browserleaks.com/webrtc`：`Public IP` 仅显示代理出口 IP，无电信 IPv4 与 IPv6（`240e:...`）。
+- `https://ipleak.net`：主 IP 为代理出口，IPv6 未泄漏，DNS 与 WebRTC 均无国内地址。
+
+> 浏览器侧建议：关闭浏览器内置自定义国内 DoH；如需进一步隐藏局域网/Host 候选地址，可将 WebRTC 隐私策略设为 `disable_non_proxied_udp`。
+
+### 6. 卸载与恢复（macOS）
+
+```bash
+sudo bash uninstall.sh
+sudo rm -f /etc/resolver/ts.net
+```
+
+---
+
+## 三、iPhone（iOS）配置步骤
+
+iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscale App 与 Shadowrocket），且不需要 macOS 端的 IPv6 路由 / `pf` 隔离脚本。按需二选一：
+
+### 模式一：日常常驻 Shadowrocket，同时随时访问家里 Mac（推荐）
+1. 在 Tailscale 控制台 `Settings → Keys` 生成 Auth Key（可勾选 Reusable，有效期 90 天）。
+2. 在 iPhone 打开 **Shadowrocket → 设置 → Tailscale**，填入 Auth Key 并开启。
+3. 在 **Shadowrocket → 配置 → 模块** 导入 `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule` 并启用，重连一次。
+   - 该模块使用 Shadowrocket 内置 `TAILSCALE` 出口转发 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与 `*.ts.net`，并通过 `[Host]` 静态映射两台 Mac 的 Tailscale IP（0ms 解析、零 DNS 泄漏）。
+
+### 模式二：极少在手机上连家里 Mac
+- 平时只开 Shadowrocket，导入上述 iOS 模块并**删除 `[Rule]` 中的 3 行 `TAILSCALE` 规则**。
+- 偶尔需要连家里 Mac 时，临时切换开启官方 Tailscale App（蜂窝 5G 下原生 IPv6 直连体验最佳），用完再切回 Shadowrocket。
+
+### iOS 额外注意事项
+- 建议关闭 **设置 → Apple 账户 → iCloud → 专用代理（Private Relay）**，避免与 Shadowrocket DNS 和出口冲突。
+- 在 Safari 打开 `browserleaks.com/dns`、`browserleaks.com/webrtc`、`ipleak.net` 验证。
+
+---
+
+## 四、关键避坑记录与故障排查
+
+1. **为什么 macOS 上不能把 `100.64.0.0/10` 放进 Shadowrocket 的 `tun-excluded-routes`？**
+   - macOS `NEPacketTunnelProvider` 会将 `tun-excluded-routes` 里的网段**强制路由至物理网关（`en*`）**，反而把 Tailscale `utun*` 的 `100.64/10` 降级为 scoped（`UCSI`），导致无法访问 Tailnet。只应保留在 `skip-proxy` 和 `[Rule]`（`DIRECT,no-resolve`）中。
+2. **为什么 macOS 上不能在 Shadowrocket `[Host]` 里写 `*.ts.net = server:100.100.100.100`？**
+   - Shadowrocket PacketTunnel 内部发 DNS 请求绑定物理网卡 `en*`，无法触达 `utun*` 上的 `100.100.100.100`（实测超时）。正确做法是用 macOS 原生 `/etc/resolver/ts.net`。
+3. **为什么普通用户跑 `tailscale netcheck` 会看到 `IPv6: no` 和代理节点 IPv4？**
+   - `tailscale netcheck` CLI 在普通用户态（UID 501）执行，与浏览器一样：IPv6 会被 `pf` 拦截，IPv4 会命中 Shadowrocket 默认路由；而真正负责 P2P 的后台系统扩展以 `root`（UID 0）运行并绑定 `en*`，可用 `sudo tailscale netcheck` 验证 IPv6、用 `tailscale status --json | grep -A 8 '"Addrs"'` 查看后台真实双栈 Endpoint。
+4. **`install.sh` 报错 `Bootstrap failed: 5: Input/output error` 怎么办？**
+   - 通常是因为传输文件带有 `com.apple.quarantine` 扩展属性或旧服务 `bootout` 未完全释放。新版 `install.sh` 已内置 `xattr -cr`、`bootout` 后 `sleep 1` 与 `launchctl enable`，重新运行 `sudo bash install.sh` 即可。
+5. **查看守护进程运行日志**：
+   ```bash
+   tail -n 50 /var/log/ensure-ipv6-route.log
+   ```
