@@ -168,13 +168,21 @@ echo ""
 echo "=== <claude_blocked> table entries ==="
 pfctl -a "$CLAUDE_ANCHOR" -t claude_blocked -T show 2>/dev/null || echo "(empty)"
 echo ""
-echo "=== Current 2000::/3 route ==="
-netstat -rn -f inet6 | grep '^2000::/3' || echo "(not present - check /var/log/ensure-ipv6-route.log)"
+echo "=== IPv6 Guard Mode ==="
+if ps -axo uid=,comm= 2>/dev/null | awk '$1 == 0 && ($2 ~ /io\.tailscale\.ipn\.macsys\.network-extension/ || $2 ~ /(^|\/)tailscaled$/) { found = 1 } END { exit !found }'; then
+  echo "Mode: Tailscale coexistence (root/UID 0 allowed on 2000::/3; 2000::/3 route managed when VPN scopes en*)"
+  echo "Current 2000::/3 route:"
+  netstat -rn -f inet6 | grep '^2000::/3' || echo "  (not needed right now — e.g. Clash Verge split-TUN, VPN off, or no global IPv6)"
+else
+  echo "Mode: Pure anti-leak (no root Tailscale detected; 2000::/3 route not added, all 2000::/3 blocked while VPN active)"
+fi
 echo ""
 echo "=== Active ${IPV6_ANCHOR} rules ==="
-pfctl -a "$IPV6_ANCHOR" -s rules 2>/dev/null || echo "(empty)"
+pfctl -a "$IPV6_ANCHOR" -s rules 2>/dev/null || echo "(empty — activates automatically whenever Shadowrocket or Clash Verge TUN is active with IPv6)"
 if [[ "$WATCHDOG_INSTALLED" -eq 1 ]]; then
   echo ""
   echo "=== Shadowrocket Watchdog (${TARGET_USER}) ==="
   sudo -u "$TARGET_USER" "$WATCHDOG_BIN" status 2>/dev/null || true
 fi
+echo ""
+echo "Tip: After connecting Shadowrocket or Clash Verge Rev, run './scripts/verify.sh' to verify anti-leak protection."

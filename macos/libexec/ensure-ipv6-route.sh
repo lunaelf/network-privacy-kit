@@ -2,17 +2,22 @@
 set -euo pipefail
 
 # Automatically maintain:
-# 1) A global (non-scoped) IPv6 route for 2000::/3 via the active physical
-#    interface's IPv6 gateway on macOS when a VPN (such as Shadowrocket)
-#    demotes the physical IPv6 default route to scoped (UGcIg).
-# 2) A macOS pf anchor ("com.local.ipv6-guard") that restricts outbound
-#    2000::/3 TCP/UDP on that physical interface to UID 0 (root, i.e. the
-#    Tailscale system extension), preventing browsers and user apps from
-#    leaking real IPv6 traffic/WebRTC/DNS outside the VPN.
+# 1) A macOS pf anchor ("com.local.ipv6-guard") whenever a proxy VPN/TUN
+#    (Shadowrocket, Clash Verge Rev, etc.) is active, blocking outbound public
+#    IPv6 (2000::/3 TCP/UDP) on the active physical interface (en*) to prevent
+#    browsers, WebRTC, and system apps from leaking real IPv6 outside the VPN.
+# 2) Automatic Tailscale Standalone coexistence:
+#    - If a root-owned Tailscale daemon (UID 0: Standalone macOS system
+#      extension or Homebrew tailscaled) is running:
+#        * Allows UID 0 (root) on 2000::/3 in pf so Tailscale keeps native IPv6 P2P.
+#        * Maintains a non-scoped 2000::/3 -> fe80::...%en* route when a VPN
+#          (such as Shadowrocket) demotes the physical IPv6 default route to scoped (I).
+#    - If no root-owned Tailscale daemon is running (pure anti-leak mode):
+#        * Does NOT add any 2000::/3 route (removes stale ones if present).
+#        * Blocks ALL outbound 2000::/3 TCP/UDP (including root) on physical en*.
 #
-# When no VPN is demoting the physical IPv6 default route, both the 2000::/3
-# route and the pf guard are automatically cleared so normal dual-stack IPv6
-# works uninterrupted.
+# When no VPN/TUN is active, both any 2000::/3 route and the pf guard are
+# automatically cleared so normal dual-stack IPv6 works uninterrupted.
 
 DRY_RUN=0
 if [[ "${1:-}" == "--dry-run" ]]; then
@@ -119,6 +124,20 @@ ACTIVE_TUN_IF="$(
     }
   '
 )"
+
+# Detect whether a root-owned Tailscale daemon (UID 0) is running:
+#   - Standalone macOS app: io.tailscale.ipn.macsys.network-extension
+#   - Homebrew / CLI daemon: tailscaled
+# Absent (or App Store sandboxed UID 501) -> strict pure-anti-leak mode.
+TAILSCALE_ROOT_ACTIVE=0
+if /bin/ps -axo uid=,comm= 2>/dev/null | /usr/bin/awk '
+  $1 == 0 && ($2 ~ /io\.tailscale\.ipn\.macsys\.network-extension/ || $2 ~ /(^|\/)tailscaled$/) {
+    found = 1
+  }
+  END { exit !found }
+'; then
+  TAILSCALE_ROOT_ACTIVE=1
+fi
 
 # Inspect current pf anchor rules (if pf is accessible)
 CURRENT_PF_RULES="$(/sbin/pfctl -a "$PF_ANCHOR" -s rules 2>/dev/null || true)"
@@ -254,13 +273,24 @@ EOF
 ensure_pf_guard() {
   local iface="$1"
   local desired_rules
-  desired_rules="$(cat <<EOF
+  local mode_desc
+  if [[ "$TAILSCALE_ROOT_ACTIVE" -eq 1 ]]; then
+    mode_desc="Tailscale coexistence: allow root (UID 0) only for 2000::/3 TCP/UDP"
+    desired_rules="$(cat <<EOF
 pass out quick on ${iface} inet6 proto tcp from any to 2000::/3 user = 0 flags S/SA keep state
 pass out quick on ${iface} inet6 proto udp from any to 2000::/3 user = 0 keep state
 block return out quick on ${iface} inet6 proto tcp from any to 2000::/3
 block return out quick on ${iface} inet6 proto udp from any to 2000::/3
 EOF
 )"
+  else
+    mode_desc="pure anti-leak: block all outbound 2000::/3 TCP/UDP (no root Tailscale active)"
+    desired_rules="$(cat <<EOF
+block return out quick on ${iface} inet6 proto tcp from any to 2000::/3
+block return out quick on ${iface} inet6 proto udp from any to 2000::/3
+EOF
+)"
+  fi
 
   local pf_enabled=0
   if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'; then
@@ -274,13 +304,13 @@ EOF
 
   if [[ "$CURRENT_PF_RULES" == "$desired_rules" && "$pf_enabled" -eq 1 && "$anchor_attached" -eq 1 ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      log "DRY-RUN: pf anchor $PF_ANCHOR already active and attached for $iface"
+      log "DRY-RUN: pf anchor $PF_ANCHOR already active and attached for $iface ($mode_desc)"
     fi
     return 0
   fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "DRY-RUN: would load pf anchor $PF_ANCHOR for $iface (root-only 2000::/3 TCP/UDP), ensure $PF_CONF attaches it, and ensure pf enabled"
+    log "DRY-RUN: would load pf anchor $PF_ANCHOR for $iface ($mode_desc), ensure $PF_CONF attaches it, and ensure pf enabled"
     return 0
   fi
 
@@ -293,7 +323,7 @@ EOF
   if [[ "$pf_enabled" -eq 0 ]]; then
     /sbin/pfctl -E >/dev/null 2>&1 || true
   fi
-  log "Enabled pf IPv6 guard on $iface (allow root / Tailscale only for 2000::/3 TCP/UDP)"
+  log "Enabled pf IPv6 guard on $iface ($mode_desc)"
 }
 
 # Case 1: No active physical interface with valid global IPv6
@@ -345,18 +375,32 @@ if [[ "$TARGET_DEFAULT_FLAGS" != *I* ]]; then
 fi
 
 # Case 3: VPN is active and demoted physical IPv6 default route to scoped (I)
-DESIRED_ROUTE="$TARGET_GW $TARGET_IF"
-if [[ "$CURRENT_ROUTE" == "$DESIRED_ROUTE" ]]; then
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "DRY-RUN: 2000::/3 already points to $DESIRED_ROUTE"
+if [[ "$TAILSCALE_ROOT_ACTIVE" -eq 1 ]]; then
+  DESIRED_ROUTE="$TARGET_GW $TARGET_IF"
+  if [[ "$CURRENT_ROUTE" == "$DESIRED_ROUTE" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: 2000::/3 already points to $DESIRED_ROUTE (Tailscale coexistence mode)"
+    fi
+  else
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: would set 2000::/3 -> $TARGET_GW (via $TARGET_IF) for Tailscale coexistence"
+    else
+      /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
+      /sbin/route -n add -inet6 2000::/3 "$TARGET_GW" >/dev/null
+      log "Updated 2000::/3 -> $TARGET_GW (via $TARGET_IF) for Tailscale coexistence"
+    fi
   fi
 else
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "DRY-RUN: would set 2000::/3 -> $TARGET_GW (via $TARGET_IF)"
-  else
-    /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
-    /sbin/route -n add -inet6 2000::/3 "$TARGET_GW" >/dev/null
-    log "Updated 2000::/3 -> $TARGET_GW (via $TARGET_IF)"
+  # Pure anti-leak mode: no root Tailscale active, so do not inject 2000::/3 route
+  if [[ -n "$CURRENT_ROUTE" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: no root Tailscale active; would delete unneeded 2000::/3 route ($CURRENT_ROUTE)"
+    else
+      /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
+      log "Removed 2000::/3 route (no root Tailscale active; pure IPv6 anti-leak mode)"
+    fi
+  elif [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: VPN active (scoped $TARGET_IF default), no root Tailscale; skipping 2000::/3 route"
   fi
 fi
 

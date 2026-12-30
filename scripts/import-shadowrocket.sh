@@ -21,7 +21,7 @@ DEFAULT_ROUTING_URL="https://johnshall.github.io/Shadowrocket-ADBlock-Rules-Fore
 PLATFORM="macos"
 SKIP_ROUTING=0
 ROUTING_ONLY=0
-NO_TAILSCALE=0
+IOS_TAILSCALE_MODE="auto"
 USE_REMOTE=0
 NO_RECONNECT=0
 DRY_RUN=0
@@ -46,7 +46,9 @@ Selection:
                      (default: https://johnshall.github.io/Shadowrocket-ADBlock-Rules-Forever/lazy_group.conf)
 
 Options:
-  --no-tailscale     (iOS only) Strip the 3 built-in TAILSCALE rules from the iOS module (Mode 2)
+  --with-tailscale   (iOS only) Force-include the 3 built-in TAILSCALE rules in the iOS module
+  --no-tailscale     (iOS only) Force-strip the 3 built-in TAILSCALE rules from the iOS module
+                     (default: auto-detect from .env IOS_TAILSCALE_HOSTS or local Tailscale)
   --remote           Use GitHub raw URL for DNS-WebRTC-Protection-macOS.sgmodule (enables auto-update;
                      personal .env modules still use local HTTP)
   --env FILE         Path to .env file (default: ./.env if it exists)
@@ -63,6 +65,7 @@ Examples:
   ./scripts/import-shadowrocket.sh --ios              # iPhone: QR codes for lazy_group.conf + iOS .sgmodule
   ./scripts/import-shadowrocket.sh --ios --modules-only
   ./scripts/import-shadowrocket.sh --ios --no-tailscale
+  ./scripts/import-shadowrocket.sh --ios --with-tailscale
 USAGE
 }
 
@@ -89,8 +92,12 @@ while [[ $# -gt 0 ]]; do
       ROUTING_URL="$2"
       shift 2
       ;;
+    --with-tailscale)
+      IOS_TAILSCALE_MODE="on"
+      shift
+      ;;
     --no-tailscale)
-      NO_TAILSCALE=1
+      IOS_TAILSCALE_MODE="off"
       shift
       ;;
     --remote)
@@ -138,11 +145,11 @@ if [[ "$SKIP_ROUTING" -eq 1 && "$ROUTING_ONLY" -eq 1 ]]; then
   exit 2
 fi
 
-if [[ "$NO_TAILSCALE" -eq 1 && "$PLATFORM" != "ios" ]]; then
-  echo "WARN: --no-tailscale only applies to --ios mode; ignoring." >&2
+if [[ "$IOS_TAILSCALE_MODE" != "auto" && "$PLATFORM" != "ios" ]]; then
+  echo "WARN: --with-tailscale / --no-tailscale only applies to --ios mode; ignoring." >&2
 fi
 
-# 1. Load optional SHADOWROCKET_ROUTING_URL and auto-render .sgmodule files from .env if present
+# 1. Load optional SHADOWROCKET_ROUTING_URL / IOS_TAILSCALE_HOSTS and auto-render .sgmodule files from .env if present
 if [[ -n "$ENV_FILE" ]]; then
   if [[ ! -f "$ENV_FILE" ]]; then
     echo "ERROR: Specified env file not found: $ENV_FILE" >&2
@@ -152,7 +159,14 @@ elif [[ -f "$ROOT_DIR/.env" ]]; then
   ENV_FILE="$ROOT_DIR/.env"
 fi
 
+ENV_IOS_TAILSCALE_HOSTS=""
 if [[ -n "$ENV_FILE" ]]; then
+  ENV_IOS_TAILSCALE_HOSTS="$(
+    set -a
+    # shellcheck disable=SC1090
+    source "$ENV_FILE" 2>/dev/null || true
+    printf '%s' "${IOS_TAILSCALE_HOSTS:-}"
+  )"
   if [[ -z "$ROUTING_URL" ]]; then
     env_routing_url="$(
       set -a
@@ -167,6 +181,27 @@ if [[ -n "$ENV_FILE" ]]; then
   fi
 elif [[ "$ROUTING_ONLY" -eq 0 ]]; then
   echo "INFO: No .env found — skipping personal TUN_BYPASS_IPS / IOS_TAILSCALE_HOSTS rendering."
+fi
+
+USE_IOS_TAILSCALE=0
+if [[ "$PLATFORM" == "ios" ]]; then
+  if [[ "$IOS_TAILSCALE_MODE" == "on" ]]; then
+    USE_IOS_TAILSCALE=1
+  elif [[ "$IOS_TAILSCALE_MODE" == "off" ]]; then
+    USE_IOS_TAILSCALE=0
+  else
+    trimmed_ts_hosts="${ENV_IOS_TAILSCALE_HOSTS#"${ENV_IOS_TAILSCALE_HOSTS%%[![:space:]]*}"}"
+    if [[ -n "$trimmed_ts_hosts" ]]; then
+      USE_IOS_TAILSCALE=1
+      echo "INFO: iOS Tailscale mode auto-enabled (IOS_TAILSCALE_HOSTS configured in .env; pass --no-tailscale to strip)."
+    elif [[ -d "/Applications/Tailscale.app" ]] || ps -axo comm= 2>/dev/null | awk '/io\.tailscale\.ipn\.macsys\.network-extension|(^|\/)tailscaled$/ { found = 1 } END { exit !found }'; then
+      USE_IOS_TAILSCALE=1
+      echo "INFO: iOS Tailscale mode auto-enabled (Tailscale detected on this Mac; pass --no-tailscale if iPhone does not use Tailscale)."
+    else
+      USE_IOS_TAILSCALE=0
+      echo "INFO: No Tailscale detected — auto-stripping built-in TAILSCALE rules from iOS module (pass --with-tailscale to include)."
+    fi
+  fi
 fi
 
 if [[ -z "$ROUTING_URL" ]]; then
@@ -239,12 +274,12 @@ if [[ "$ROUTING_ONLY" -eq 0 ]]; then
       IOS_MOD_SRC="$STAGE_DIR/_ios_mod_base.sgmodule"
     fi
 
-    if [[ "$NO_TAILSCALE" -eq 1 ]]; then
+    if [[ "$USE_IOS_TAILSCALE" -eq 0 ]]; then
       strip_ios_tailscale_module "$IOS_MOD_SRC" "$STAGE_DIR/DNS-WebRTC-Protection-iOS.sgmodule"
       IOS_MOD_LABEL="DNS & WebRTC Protection (iOS, no-tailscale)"
     else
       cp "$IOS_MOD_SRC" "$STAGE_DIR/DNS-WebRTC-Protection-iOS.sgmodule"
-      IOS_MOD_LABEL="DNS & WebRTC Protection (iOS)"
+      IOS_MOD_LABEL="DNS & WebRTC Protection (iOS, with-tailscale)"
     fi
     LOCAL_SERVE_NAMES+=("DNS-WebRTC-Protection-iOS.sgmodule")
     ITEMS+=("module|local|${IOS_MOD_LABEL}|DNS-WebRTC-Protection-iOS.sgmodule|${IOS_MOD_SRC}")
@@ -623,7 +658,7 @@ else
     else
       echo ""
       echo "  -> On iPhone: Shadowrocket Home -> top-left QR scanner -> Save/Install -> verify Module is ON."
-      if [[ "$NO_TAILSCALE" -eq 0 ]]; then
+      if [[ "$USE_IOS_TAILSCALE" -eq 1 ]]; then
         echo "  -> Tailscale: Settings -> Tailscale -> paste Auth Key, enable, then reconnect Shadowrocket."
       fi
     fi
