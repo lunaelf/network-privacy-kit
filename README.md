@@ -13,10 +13,10 @@
 
 请按以下节奏执行：
 1. 先阅读 README.md，对本机做只读环境体检并汇报结果：
-   - macOS、当前网卡与 IPv6 状态、是否安装 Tailscale 以及是否为官网 Standalone 版（UID 0）；
+   - macOS、当前网卡与 IPv6 状态、是否安装 Tailscale、是否为官网 Standalone 版（UID 0）以及是否已关闭 Tailscale DNS（`Use Tailscale DNS` / `CorpDNS: false`）；
    - 是否已安装旧版本本项目（对比 `/usr/local/libexec/` 已装脚本与仓库最新版本、`pf` 锚点及已有 `.env`）；
    - Shadowrocket 与 Clash Verge Rev 当前运行状态及已有配置（如 Clash Verge 现有的 `profiles/Script.js` 是默认模板、旧版套件脚本还是用户自定义脚本，`config.yaml`、`verge.yaml`、`profiles.yaml` / `Merge.yaml` 是否有自定义覆写）。
-2. 改动系统前，先向我确认需求（macOS 使用 Shadowrocket 还是 Clash Verge Rev、是否需要配置 iPhone/iOS、有无需要绕过 TUN 的服务器 IP、是否使用 Tailscale）；若本地已有 `.env`，先保留已有项并按需合并；若检测到已有自定义客户端配置（如 Clash Verge 自定义 `Script.js` / 订阅分组或 Shadowrocket 已有分流配置），先说明覆盖影响并确认是直接替换（自动备份）还是保留/合并自定义规则。不使用 Tailscale 时走纯防泄漏路径，无需配置 `.env` 里的 Tailscale 项或 `/etc/resolver/ts.net`；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./scripts/render-modules.sh`。
+2. 改动系统前，先向我确认需求（macOS 使用 Shadowrocket 还是 Clash Verge Rev、是否需要配置 iPhone/iOS、有无需要绕过 TUN 的服务器 IP、是否使用 Tailscale）；若本地已有 `.env`，先保留已有项并按需合并；若检测到已有自定义客户端配置（如 Clash Verge 自定义 `Script.js` / 订阅分组或 Shadowrocket 已有分流配置），先说明覆盖影响并确认是直接替换（自动备份）还是保留/合并自定义规则。不使用 Tailscale 时走纯防泄漏路径，无需配置 `.env` 里的 Tailscale 项或 `/etc/resolver/ts.net`；如使用 Tailscale，必须关闭 Tailscale 全局 DNS（运行 `tailscale set --accept-dns=false` 或在菜单栏取消勾选 `Use Tailscale DNS`）并配置 `/etc/resolver/ts.net`，同时可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./scripts/render-modules.sh`。
 3. 执行任何 `sudo` 命令（如首次安装或旧版升级时运行 `install.sh`、可选的 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认（若已装守护脚本与仓库一致则可跳过 `install.sh`）；仅在我确认要使用 Tailscale 且检测到 App Store 沙盒版时，才提醒更换官网版。
 4. 配置代理客户端（按我的选择二选一，避免同时开启两个 TUN）：
    - Shadowrocket：运行 `./scripts/import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`，并提醒确认策略组含 `PROXY` 且无 `100.64.0.0/10` 写入 `tun-excluded-routes` 等冲突）与独立 `.sgmodule` 模块；若为旧版模块升级，提醒我删除重复旧模块并将新模块开关关闭再重新打开以刷新 `rule.db`；若需配置 iPhone 则运行 `./scripts/import-shadowrocket.sh --ios`（无 Tailscale 时会自动剥离内置 TAILSCALE 规则）生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
@@ -232,18 +232,30 @@ ps -eo uid,user,comm | grep -i tailscale | grep -v grep
 - 必须看到 **`root`（UID 0）** 运行 `io.tailscale.ipn.macsys.network-extension`（或 Homebrew `tailscaled`）。
 - 如果是 Mac App Store 沙盒版（以普通用户 UID 501 运行 `IPNExtension`），`pf` 的 `user = 0` 放行规则不会匹配它，需先更换为官网 Standalone 版。
 
-### 2. 关闭 Tailscale 全局 DNS 接管，仅分流 `*.ts.net`
+### 2. 关闭 Tailscale 的 DNS 接管（必做），仅分流 `*.ts.net`
+
+**只要在 macOS 上同时开启 Tailscale 与 Shadowrocket / Clash Verge Rev，就必须关闭本机 Tailscale 的 DNS 接管**；否则 Tailscale 会向系统注入 `100.100.100.100` 或控制台配置的全局 DNS，覆盖/冲突代理客户端的 `198.18.0.2` DNS 劫持与 Split-DoH 策略，直接导致 **DNS 泄漏或域名解析失败**。
+
+以下两种方式任选其一关闭本机 Tailscale DNS：
+- **方式一（菜单栏 GUI）**：点击 macOS 顶部菜单栏 Tailscale 图标 → 取消勾选 **`Use Tailscale DNS`**（中文界面为「使用 Tailscale DNS」）。
+- **方式二（终端 CLI）**：
+  ```bash
+  # 关闭 Tailscale 接管全局 DNS（避免与 Shadowrocket / Clash Verge 冲突）
+  # 若 Standalone 版的 tailscale 不在 PATH 中，可改用：
+  # /Applications/Tailscale.app/Contents/MacOS/Tailscale set --accept-dns=false
+  tailscale set --accept-dns=false
+  ```
+
+关闭全局 DNS 后，如仍需通过 MagicDNS 域名（`*.ts.net`）访问 Tailnet 设备，通过 macOS 原生 `/etc/resolver/ts.net` 仅将 `*.ts.net` 定向给 `100.100.100.100`（零全局 DNS 泄漏；如果只用 `100.x.y.z` IP 连接设备可跳过）：
 
 ```bash
-# 关闭 Tailscale 接管全局 DNS，避免与 Shadowrocket / Clash Verge 冲突
-tailscale set --accept-dns=false
-
-# 仅对 *.ts.net 走 Tailscale MagicDNS（零全局 DNS 泄漏）
 sudo mkdir -p /etc/resolver
 printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
 ```
 
-完成后运行 `sudo ./scripts/verify.sh` 即可自动验证 `100.64/10` 路由、`/etc/resolver/ts.net`、4 条 `com.local.ipv6-guard` 规则与 `sudo tailscale netcheck` 原生 IPv6 能力，再用 `ping -c 1 your-mac.tailxxxxxx.ts.net` 验证 MagicDNS。
+> 提示：无需在 Tailscale 网页管理后台（Admin Console → DNS）中关闭 MagicDNS——保留后台 MagicDNS 开启、仅在本机关闭 `Use Tailscale DNS`（`--accept-dns=false`），即可既避免全局 DNS 接管，又让 `/etc/resolver/ts.net` 正常解析 `*.ts.net`。
+
+完成后运行 `sudo ./scripts/verify.sh` 即可自动验证 `100.64/10` 路由、`/etc/resolver/ts.net`、`--accept-dns=false`、4 条 `com.local.ipv6-guard` 规则与 `sudo tailscale netcheck` 原生 IPv6 能力，再用 `ping -c 1 your-mac.tailxxxxxx.ts.net` 验证 MagicDNS。
 
 ### 3. 家庭路由器 IPv6 拓扑参考（提升外网 P2P 打洞率）
 
@@ -291,8 +303,9 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 
 1. **为什么 macOS 上不能把 `100.64.0.0/10` 放进 Shadowrocket 的 `tun-excluded-routes` 或 Clash Verge 的 `tun.route-exclude-address`？**
    - macOS 会将 TUN 排除列表中的网段**强制路由至物理网关（`en*`）**，反而把 Tailscale `utun*` 的 `100.64/10` 降级为 scoped（`UCSI`），导致无法访问 Tailnet。只应保留在分流规则中走 `DIRECT,no-resolve`（Shadowrocket 同时放在 `skip-proxy` 中；`install-clash-verge.sh` 会自动从 `tun.route-exclude-address` 剔除 `100.64.0.0/10`）。
-2. **为什么 macOS 上 `*.ts.net` 要交给 `/etc/resolver/ts.net` 解析？**
-   - Shadowrocket PacketTunnel 内部发 DNS 请求绑定物理网卡 `en*`，无法触达 `utun*` 上的 `100.100.100.100`（实测超时）；Clash Verge 同样通过将 `+.ts.net` 加入 `fake-ip-filter` 与 `sniffer.skip-domain` 并由 macOS 原生 `/etc/resolver/ts.net` 定向到 `100.100.100.100`，实现零冲突解析。
+2. **为什么必须关闭 Tailscale 的 DNS（`--accept-dns=false`），并把 `*.ts.net` 交给 `/etc/resolver/ts.net` 解析？**
+   - 若开启 `Use Tailscale DNS`（默认开启），Tailscale 会抢占 macOS 系统全局 DNS 设置，与 Shadowrocket / Clash Verge 的 `198.18.0.2` DNS 劫持及 Split-DoH 冲突，导致 DNS 泄漏或解析超时。
+   - 关闭 Tailscale 全局 DNS 后，Shadowrocket PacketTunnel 内部发 DNS 请求绑定物理网卡 `en*`，无法触达 `utun*` 上的 `100.100.100.100`（实测超时）；Clash Verge 同样通过将 `+.ts.net` 加入 `fake-ip-filter` 与 `sniffer.skip-domain` 并由 macOS 原生 `/etc/resolver/ts.net` 定向到 `100.100.100.100`，实现零冲突解析。
 3. **为什么普通用户跑 `tailscale netcheck` 会看到 `IPv6: no` 和代理节点 IPv4？**
    - `tailscale netcheck` CLI 在普通用户态（UID 501）执行，与浏览器一样：IPv6 会被 `pf` 拦截，IPv4 会命中代理默认路由（Shadowrocket 或 Clash Verge TUN）；而真正负责 P2P 的后台系统扩展以 `root`（UID 0）运行并绑定 `en*`，可用 `sudo tailscale netcheck` 验证 IPv6、用 `tailscale status --json | grep -A 8 '"Addrs"'` 查看后台真实双栈 Endpoint。
 4. **`install.sh` 报错 `Bootstrap failed: 5: Input/output error` 怎么办？**
