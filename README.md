@@ -81,7 +81,7 @@
 | `scripts/render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 与 `clash-verge/global-script.local.js` 的脚本 |
 | `scripts/import-shadowrocket.sh` | Shadowrocket 一键分层导入脚本（依次拉起导入上游订阅分流配置 `lazy_group.conf` 与独立 `.sgmodule` 模块，并自动切换「配置」路由；`--ios` 支持局域网终端二维码扫码导入，支持 `--modules-only` / `--routing-url` / `--remote` / `--no-tailscale`） |
 | `scripts/install-clash-verge.sh` | Clash Verge Rev 全自动一键配置脚本（自动注入 `.env` 的 `TUN_BYPASS_IPS`、优雅退出 Clash Verge、备份并写入 `profiles/Script.js`、`config.yaml` 与 `verge.yaml`，再自动重启生效，全程无需手动点 GUI；支持 `--script-only` / `--jsdelivr` / `--no-restart` / `--dry-run`） |
-| `clash-verge/global-script.js` | Clash Verge Rev 全局扩展脚本（与 Shadowrocket 同等的防 DNS/WebRTC/IPv6 泄漏 + Tailscale 共存 + Anthropic 防直连策略，分流规则使用 `MetaCubeX/meta-rules-dat` 二进制 `.mrs` 规则集，仅保留单个 `PROXY` 策略组并尽量沿用默认配置） |
+| `clash-verge/global-script.js` | Clash Verge Rev 全局扩展脚本（与 Shadowrocket 同等的防 DNS/WebRTC/IPv6 泄漏 + Tailscale 共存 + Anthropic 防直连策略，分流规则使用 `MetaCubeX/meta-rules-dat` 二进制 `.mrs` 规则集，单节点仅留 1 个 `PROXY` 组、多节点自动增加 `⚡ 自动选择`，保留 `sniffer` / `store-fake-ip` / `tcp-concurrent`） |
 | `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块（无敏感信息，可直接导入） |
 | `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./scripts/render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
 | `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./scripts/render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
@@ -162,8 +162,8 @@ printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
 - **防 DNS 泄漏（分流加密 DoH）**：海外/默认域名经 `#PROXY` 走双节点 Cloudflare + Google IP DoH（`1.1.1.1` / `1.0.0.1` / `8.8.8.8` / `8.8.4.4`）；直连、节点解析、Apple CN 与国内域名经 `#DIRECT` 走 4-IP 双厂商加密 DoH（`223.5.5.5` / `1.12.12.12` / `223.6.6.6` / `120.53.53.53`）；`tun.dns-hijack` 全量劫持 `any:53` 与 `tcp://any:53`。
 - **防 WebRTC 与 IPv6 泄漏**：`ipv6: false`、`dns.ipv6: false`，STUN/TURN（UDP `3478`/`19302`/`5349`、TCP `5349`、`stun`/`turn` 域名）全部走 `PROXY` 且不加入 `fake-ip-filter`。
 - **Tailscale 与 `pf` 守护共存**：`+.ts.net` 加入 `fake-ip-filter` 交由 `/etc/resolver/ts.net` 解析；绝不将 `100.64.0.0/10` 写入 `tun.route-exclude-address`；`claude-pf-guard.sh` 已默认放行 Clash Verge 的 `utun1024`；`ensure-ipv6-route.sh` 已适配 Clash Verge 这种不降级物理口 IPv6 默认路由的 IPv4 Split-TUN，仍会自动启用 `com.local.ipv6-guard` 阻断非 `root` 公网 IPv6 泄漏。
-- **Anthropic / Claude 强化保护**：`geosite-anthropic`、`geosite-ai`、`geosite-apple-intelligence` 以及 Anthropic `AS399358` 静态 IPv4/IPv6 网段全部走 `PROXY`。
-- **极简最小覆写**：只保留 1 个 `PROXY` 策略组（不额外堆砌多个服务分组），其余核心参数均沿用 Clash Verge 默认配置。
+- **Anthropic / Claude 与海外 Apple 强化保护**：`geosite-anthropic`、`geosite-openai`、`geosite-ai`、`geosite-apple-intelligence`、`geosite-apple-tvplus` 以及 Anthropic `AS399358` 静态 IPv4/IPv6 网段全部走 `PROXY`；常规 Apple / iCloud 保持国内加密 DoH 直连。
+- **清爽分组 + 关键内核增强**：单节点订阅只保留 1 个 `PROXY` 组（多节点自动补充 `⚡ 自动选择`）；开启 `sniffer`（TLS/HTTP/QUIC 域名嗅探）、`profile.store-fake-ip`（重启不丢 Fake-IP 映射）与 `tcp-concurrent`，其余参数沿用 Clash Verge 默认配置。
 
 一键全自动完成配置（自动渲染 `.env` 中的 `TUN_BYPASS_IPS`，优雅退出 Clash Verge → 备份并写入 `profiles/Script.js`、`config.yaml`（`ipv6: false`、`tun.dns-mode: native`、`tun.dns-hijack`、`tun.route-exclude-address`）和 `verge.yaml`（`enable_tun_mode: true`、`enable_dns_settings: false`）→ 自动重启 Clash Verge 生效，**无需手动改 GUI**）：
 

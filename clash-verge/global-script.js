@@ -2,15 +2,13 @@
 // Reference: network-privacy-kit (Shadowrocket DNS & WebRTC Protection + Tailscale coexistence)
 // Routing Rules: https://github.com/MetaCubeX/meta-rules-dat (meta branch, binary .mrs rule-sets)
 //
-// Minimal-override design: keeps Clash Verge Rev's default core/TUN/sniffer/geodata settings
-// untouched, only applying a single `PROXY` group, anti-leak Split DoH DNS, and `meta-rules-dat` rules.
+// Balanced design: keeps Proxies clean (single `PROXY` group for single-node profiles; adds
+// `⚡ 自动选择` only for multi-node profiles), enables Mihomo reliability features (`sniffer`,
+// `store-fake-ip`, `tcp-concurrent`), and applies strict anti-leak Split DoH + `meta-rules-dat`.
 //
-// Required Clash Verge Rev GUI settings (macOS):
-//   1. Settings -> Clash Setting -> IPv6: OFF
-//   2. Settings -> Clash Setting -> DNS Overwrite: OFF
-//   3. Settings -> System Setting -> Tun Mode: ON, DNS Mode: Native (registers 198.18.0.2 as
-//      macOS primary resolver so mDNSResponder never leaks plaintext DNS / AAAA via en*)
-//   4. Optional: add TUN_BYPASS_IPS CIDRs to Tun Mode -> Route Exclude Address (NEVER 100.64.0.0/10)
+// Managed alongside Clash Verge GUI settings via `./scripts/install-clash-verge.sh`:
+//   - config.yaml: ipv6: false, tun.dns-mode: native, tun.dns-hijack, tun.route-exclude-address
+//   - verge.yaml:  enable_tun_mode: true, enable_dns_settings: false
 
 // Optional: server IPv4 addresses or CIDRs to bypass proxy (e.g. ["203.0.113.10/32"])
 // Rendered automatically from `.env` TUN_BYPASS_IPS via `./scripts/render-modules.sh`.
@@ -77,8 +75,10 @@ function buildRuleProviders() {
     ["geosite-private", "geosite/private.mrs"],
     ["geosite-ads", "geosite/category-ads-all.mrs"],
     ["geosite-anthropic", "geosite/anthropic.mrs"],
+    ["geosite-openai", "geosite/openai.mrs"],
     ["geosite-ai", "geosite/category-ai-!cn.mrs"],
     ["geosite-apple-intelligence", "geosite/apple-intelligence.mrs"],
+    ["geosite-apple-tvplus", "geosite/apple-tvplus.mrs"],
     ["geosite-microsoft-cn", "geosite/microsoft@cn.mrs"],
     ["geosite-apple-cn", "geosite/apple-cn.mrs"],
     ["geosite-icloud", "geosite/icloud.mrs"],
@@ -92,6 +92,8 @@ function buildRuleProviders() {
   const ipSets = [
     ["geoip-private", "geoip/private.mrs"],
     ["geoip-telegram", "geoip/telegram.mrs"],
+    ["geoip-google", "geoip/google.mrs"],
+    ["geoip-netflix", "geoip/netflix.mrs"],
     ["geoip-cn", "geoip/cn.mrs"],
   ];
 
@@ -107,7 +109,7 @@ function buildRuleProviders() {
   return providers;
 }
 
-function buildSingleProxyGroup(config) {
+function buildProxyGroups(config) {
   const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
   const allNames = [];
   for (let i = 0; i < rawProxies.length; i++) {
@@ -126,15 +128,42 @@ function buildSingleProxyGroup(config) {
       ? Object.keys(config["proxy-providers"])
       : [];
 
+  const isMultiNode = proxyNames.length > 1 || providerNames.length > 0;
+  const groups = [];
+
   const proxyGroup = {
     name: "PROXY",
     type: "select",
-    proxies: dedupe(proxyNames.concat(["DIRECT"])),
+    proxies: dedupe(
+      (isMultiNode ? ["⚡ 自动选择"] : [])
+        .concat(proxyNames)
+        .concat(["DIRECT"])
+    ),
   };
   if (providerNames.length > 0) {
     proxyGroup.use = providerNames.slice();
   }
-  return [proxyGroup];
+  groups.push(proxyGroup);
+
+  if (isMultiNode) {
+    const autoGroup = {
+      name: "⚡ 自动选择",
+      type: "url-test",
+      url: "https://www.gstatic.com/generate_204",
+      interval: 300,
+      tolerance: 50,
+      lazy: true,
+    };
+    if (proxyNames.length > 0) {
+      autoGroup.proxies = proxyNames.slice();
+    }
+    if (providerNames.length > 0) {
+      autoGroup.use = providerNames.slice();
+    }
+    groups.push(autoGroup);
+  }
+
+  return groups;
 }
 
 function buildRules(bypassCidrs) {
@@ -171,11 +200,13 @@ function buildRules(bypassCidrs) {
   // 5. AdBlock
   rules.push("RULE-SET,geosite-ads,REJECT");
 
-  // 6. AI (Anthropic/Claude, OpenAI, Gemini, Apple Intelligence) — strictly proxied before Apple/CN
+  // 6. AI & overseas Apple services — strictly proxied before Apple/CN DIRECT rules
   rules.push(
     "RULE-SET,geosite-anthropic,PROXY",
+    "RULE-SET,geosite-openai,PROXY",
     "RULE-SET,geosite-ai,PROXY",
     "RULE-SET,geosite-apple-intelligence,PROXY",
+    "RULE-SET,geosite-apple-tvplus,PROXY",
     // Anthropic PBC official allocations (AS399358)
     "IP-CIDR,160.79.104.0/21,PROXY,no-resolve",
     "IP-CIDR,153.61.208.0/20,PROXY,no-resolve",
@@ -201,9 +232,11 @@ function buildRules(bypassCidrs) {
     "RULE-SET,geosite-cn,DIRECT"
   );
 
-  // 9. IP Rules (geoip-cn resolves unlisted domains via proxied DoH -> zero CN DNS leak)
+  // 9. IP Rules (overseas direct-IP with no-resolve first; geoip-cn resolves unlisted via proxied DoH)
   rules.push(
     "RULE-SET,geoip-telegram,PROXY,no-resolve",
+    "RULE-SET,geoip-google,PROXY,no-resolve",
+    "RULE-SET,geoip-netflix,PROXY,no-resolve",
     "RULE-SET,geoip-cn,DIRECT"
   );
 
@@ -233,8 +266,38 @@ function main(config, profileName) {
     })
   );
 
-  // Minimal global override: keep Clash Verge defaults for everything else
+  // Core privacy & reliability settings (rest stays at Clash Verge defaults)
   config.ipv6 = false;
+  config["tcp-concurrent"] = true;
+  config.profile = Object.assign({}, config.profile || {}, {
+    "store-selected": true,
+    "store-fake-ip": true,
+  });
+
+  // Domain sniffing for TLS / HTTP / QUIC so direct-IP connections still honor domain rules
+  config.sniffer = {
+    enable: true,
+    "force-dns-mapping": true,
+    "parse-pure-ip": true,
+    "override-destination": false,
+    sniff: {
+      HTTP: {
+        ports: [80, "8080-8880"],
+        "override-destination": true,
+      },
+      TLS: {
+        ports: [443, 8443],
+      },
+      QUIC: {
+        ports: [443, 8443],
+      },
+    },
+    "skip-domain": [
+      "Mijia Cloud",
+      "+.push.apple.com",
+      "+.ts.net",
+    ],
+  };
 
   // Split encrypted DoH DNS (zero plaintext DNS, zero domestic DNS leak for overseas domains)
   config.dns = {
@@ -274,6 +337,7 @@ function main(config, profileName) {
     nameserver: PROXY_DOH.slice(),
     "nameserver-policy": {
       "rule-set:geosite-apple-intelligence": PROXY_DOH.slice(),
+      "rule-set:geosite-apple-tvplus": PROXY_DOH.slice(),
       "rule-set:geosite-private": DOMESTIC_DOH.slice(),
       "rule-set:geosite-apple-cn": DOMESTIC_DOH.slice(),
       "rule-set:geosite-cn": DOMESTIC_DOH.slice(),
@@ -281,8 +345,8 @@ function main(config, profileName) {
     },
   };
 
-  // Single PROXY group + MetaCubeX/meta-rules-dat rule-providers + rules
-  config["proxy-groups"] = buildSingleProxyGroup(config);
+  // Proxy groups + MetaCubeX/meta-rules-dat rule-providers + rules
+  config["proxy-groups"] = buildProxyGroups(config);
   config["rule-providers"] = buildRuleProviders();
   config.rules = buildRules(bypassCidrs);
 
