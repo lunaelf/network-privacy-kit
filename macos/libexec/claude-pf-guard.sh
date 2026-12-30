@@ -176,21 +176,32 @@ is_in_primary_static_cidr() {
 }
 
 build_utun_allow_list() {
-  local max_utun=31
+  local base_max=31
+  local extra_utuns=()
   local n
   while read -r n; do
     [[ -z "$n" ]] && continue
-    if (( n + 4 > max_utun )); then
-      max_utun=$(( n + 4 ))
+    if (( n > base_max )); then
+      extra_utuns+=("$n")
     fi
   done < <(/sbin/ifconfig -l 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/sed -n 's/^utun\([0-9][0-9]*\)$/\1/p')
 
+  # Always include utun1024 (Clash Verge Rev default TUN device) alongside utun0..utun31
+  # and any active higher-numbered utun interfaces without expanding every intermediate number.
+  extra_utuns+=("1024")
+
   local list="lo0"
   local i=0
-  while (( i <= max_utun )); do
+  while (( i <= base_max )); do
     list="${list}, utun${i}"
     i=$(( i + 1 ))
   done
+
+  while read -r n; do
+    [[ -z "$n" ]] && continue
+    list="${list}, utun${n}"
+  done < <(printf '%s\n' "${extra_utuns[@]}" | /usr/bin/sort -nu)
+
   printf '%s' "$list"
 }
 

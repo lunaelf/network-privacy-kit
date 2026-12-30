@@ -55,9 +55,12 @@
 │       ├── com.local.claude-guard.plist
 │       ├── com.local.ensure-ipv6-route.plist
 │       └── com.local.shadowrocket-watchdog.plist
-├── scripts/                                            # 模块渲染与 Shadowrocket 导入工具
-│   ├── render-modules.sh                               # 根据 .env 渲染个人 .sgmodule
-│   └── import-shadowrocket.sh                          # macOS / iOS 一键导入分流配置与模块
+├── scripts/                                            # 模块渲染与客户端导入工具
+│   ├── render-modules.sh                               # 根据 .env 渲染个人 .sgmodule 与 Clash Verge 全局脚本
+│   ├── import-shadowrocket.sh                          # Shadowrocket macOS / iOS 一键导入分流配置与模块
+│   └── install-clash-verge.sh                          # Clash Verge Rev 全局脚本一键安装工具
+├── clash-verge/                                        # Clash Verge Rev 全局扩展脚本
+│   └── global-script.js                                # 防泄漏 + MetaCubeX/meta-rules-dat 分流全局脚本（无敏感信息）
 └── shadowrocket/                                       # Shadowrocket 防泄漏模块与模板
     ├── DNS-WebRTC-Protection-macOS.sgmodule            # macOS 防泄漏模块（无敏感信息）
     ├── TUN-Bypass-Servers-macOS.sgmodule.template      # macOS 服务器直连绕过 TUN 模块模板
@@ -75,8 +78,10 @@
 | `macos/launchd/com.local.claude-guard.plist` | `claude-pf-guard.sh` 的 macOS `LaunchDaemon`（开机即启用 `pf`、每 6 小时 DoH 增量刷新） |
 | `macos/launchd/com.local.ensure-ipv6-route.plist` | `ensure-ipv6-route.sh` 的 macOS `LaunchDaemon`（`StartInterval=60s` + `WatchPaths` 事件即时触发） |
 | `macos/launchd/com.local.shadowrocket-watchdog.plist` | 用户态 `LaunchAgent` 模板（安装到 `~/Library/LaunchAgents/`，`StartInterval=60s` + `WatchPaths`） |
-| `scripts/render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 文件的脚本 |
+| `scripts/render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 与 `clash-verge/global-script.local.js` 的脚本 |
 | `scripts/import-shadowrocket.sh` | Shadowrocket 一键分层导入脚本（依次拉起导入上游订阅分流配置 `lazy_group.conf` 与独立 `.sgmodule` 模块，并自动切换「配置」路由；`--ios` 支持局域网终端二维码扫码导入，支持 `--modules-only` / `--routing-url` / `--remote` / `--no-tailscale`） |
+| `scripts/install-clash-verge.sh` | Clash Verge Rev 全局扩展脚本一键安装脚本（自动渲染 `.env` 中的 `TUN_BYPASS_IPS`、备份原有 `Script.js` 并写入 Clash Verge Rev 的 `profiles/Script.js`，支持 `--jsdelivr` / `--fix-ipv6` / `--dry-run`） |
+| `clash-verge/global-script.js` | Clash Verge Rev 全局扩展脚本（与 Shadowrocket 同等的防 DNS/WebRTC/IPv6 泄漏 + Tailscale 共存 + Anthropic 防直连策略，分流规则使用 `MetaCubeX/meta-rules-dat` 二进制 `.mrs` 规则集，仅保留单个 `PROXY` 策略组并尽量沿用默认配置） |
 | `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块（无敏感信息，可直接导入） |
 | `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./scripts/render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
 | `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./scripts/render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
@@ -149,6 +154,32 @@ printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
    - 确认安装每个 `.sgmodule` 并保证模块开关处于开启状态；
    - 回到终端按回车，脚本会自动将全局路由切为 **「配置」** 并重连 Shadowrocket VPN 使其生效。
    > 若手动修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`。
+
+### 4B. 使用 Clash Verge Rev（替代 Shadowrocket，全局扩展脚本）
+
+如果 macOS 上使用 **Clash Verge Rev**（Mihomo 内核）替代 Shadowrocket，可通过全局扩展脚本 `clash-verge/global-script.js` 获得与 Shadowrocket 同等的防泄漏与 Tailscale 共存能力，分流规则基于 **[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)**（`meta` 分支二进制 `.mrs` 规则集）：
+
+- **防 DNS 泄漏（分流加密 DoH）**：海外/默认域名经 `#PROXY` 走双节点 Cloudflare + Google IP DoH（`1.1.1.1` / `1.0.0.1` / `8.8.8.8` / `8.8.4.4`）；直连、节点解析、Apple CN 与国内域名经 `#DIRECT` 走 4-IP 双厂商加密 DoH（`223.5.5.5` / `1.12.12.12` / `223.6.6.6` / `120.53.53.53`）；`tun.dns-hijack` 全量劫持 `any:53` 与 `tcp://any:53`。
+- **防 WebRTC 与 IPv6 泄漏**：`ipv6: false`、`dns.ipv6: false`，STUN/TURN（UDP `3478`/`19302`/`5349`、TCP `5349`、`stun`/`turn` 域名）全部走 `PROXY` 且不加入 `fake-ip-filter`。
+- **Tailscale 与 `pf` 守护共存**：`+.ts.net` 加入 `fake-ip-filter` 交由 `/etc/resolver/ts.net` 解析；绝不将 `100.64.0.0/10` 写入 `tun.route-exclude-address`；`claude-pf-guard.sh` 已默认放行 Clash Verge 的 `utun1024`；`ensure-ipv6-route.sh` 已适配 Clash Verge 这种不降级物理口 IPv6 默认路由的 IPv4 Split-TUN，仍会自动启用 `com.local.ipv6-guard` 阻断非 `root` 公网 IPv6 泄漏。
+- **Anthropic / Claude 强化保护**：`geosite-anthropic`、`geosite-ai`、`geosite-apple-intelligence` 以及 Anthropic `AS399358` 静态 IPv4/IPv6 网段全部走 `PROXY`。
+- **极简最小覆写**：只保留 1 个 `PROXY` 策略组（不额外堆砌多个服务分组），其余核心参数均沿用 Clash Verge 默认配置。
+
+一键安装到 Clash Verge Rev 全局脚本（若存在 `.env` 会自动注入 `TUN_BYPASS_IPS` 到 `clash-verge/global-script.local.js`）：
+
+```bash
+# 默认使用 raw.githubusercontent.com（经 PROXY 拉取规则集）
+./scripts/install-clash-verge.sh
+
+# 可选：改用 jsDelivr CDN 镜像拉取规则集，并同步将 Clash Verge config.yaml 的 ipv6 设为 false
+./scripts/install-clash-verge.sh --jsdelivr --fix-ipv6
+```
+
+在 Clash Verge Rev 客户端确认以下设置后刷新当前订阅（或重启 Clash Verge）即可生效：
+1. **TUN 模式**：开启，点击右侧齿轮图标将 **`DNS Mode` 设为 `Native`**（关键！默认的 `Auto` 在 macOS 上通过 `set_dns.sh` 写入 `114/223/1.1.1.1`，`mDNSResponder` 绑定 `en*` 会绕过 TUN 泄漏明文 DNS 并返回真实 IPv6 导致 `broken pipe`；`Native` 会将 `198.18.0.2` 注册为 `order: 1` 全局解析器，彻底杜绝 DNS/IPv6 泄漏）；如有需要绕过 TUN 的服务器 IP（`.env` 中的 `TUN_BYPASS_IPS`），填入 **Route Exclude Address**（**切勿**添加 `100.64.0.0/10`）；
+2. **设置 → Clash 设置 → IPv6**：关闭（否则客户端顶层 `config.yaml` 的 `ipv6: true` 可能在脚本执行后覆写 `ipv6: false`）；
+3. **设置 → Clash 设置 → DNS 覆写**：保持关闭（避免 `dns_config.yaml` 覆盖全局脚本的防泄漏分流 DoH）；
+4. 若此前已安装 `claude-guard` / `ensure-ipv6-route`，运行一次 `sudo bash install.sh` 即可让 `pf` 同时放行 `utun1024` 并在 Clash Verge TUN 活跃时保持 `com.local.ipv6-guard` 开启。
 
 ### 5. 终端与浏览器验收
 

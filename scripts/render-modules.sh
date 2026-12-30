@@ -32,6 +32,8 @@ IOS_TMPL="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template"
 IOS_OUT="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule"
 BYPASS_TMPL="$ROOT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template"
 BYPASS_OUT="$ROOT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule"
+CLASH_SRC="$ROOT_DIR/clash-verge/global-script.js"
+CLASH_OUT="$ROOT_DIR/clash-verge/global-script.local.js"
 
 # 1. Render iOS Shadowrocket module
 host_lines=""
@@ -120,4 +122,36 @@ if [[ -n "$tun_excluded_routes" ]]; then
   echo "Rendered: $BYPASS_OUT"
 else
   echo "Skipped: $BYPASS_OUT (TUN_BYPASS_IPS is empty in $ENV_FILE)"
+fi
+
+# 3. Render local Clash Verge global script (injects TUN_BYPASS_IPS from .env)
+if [[ -f "$CLASH_SRC" ]]; then
+  clash_bypass_js="[]"
+  if [[ -n "$tun_excluded_routes" ]]; then
+    clash_bypass_js="["
+    first_cidr=1
+    IFS=',' read -r -a cidr_items <<< "$tun_excluded_routes"
+    for raw_cidr in "${cidr_items[@]}"; do
+      c="$(trim "$raw_cidr")"
+      [[ -z "$c" ]] && continue
+      if [[ "$first_cidr" -eq 1 ]]; then
+        clash_bypass_js="${clash_bypass_js}\"${c}\""
+        first_cidr=0
+      else
+        clash_bypass_js="${clash_bypass_js}, \"${c}\""
+      fi
+    done
+    clash_bypass_js="${clash_bypass_js}]"
+  fi
+
+  tmp_clash="${CLASH_OUT}.tmp.$$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "const TUN_BYPASS_IPS = [];" ]]; then
+      printf 'const TUN_BYPASS_IPS = %s;\n' "$clash_bypass_js"
+    else
+      printf '%s\n' "$line"
+    fi
+  done < "$CLASH_SRC" > "$tmp_clash"
+  mv -f "$tmp_clash" "$CLASH_OUT"
+  echo "Rendered: $CLASH_OUT"
 fi

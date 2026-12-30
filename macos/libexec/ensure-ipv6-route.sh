@@ -108,6 +108,18 @@ CURRENT_ROUTE="$(
   '
 )"
 
+# Detect active IPv4 TUN VPN (e.g. Clash Verge / Mihomo / sing-box utun* using
+# split routes such as 1/8 or 128.0/1, or a non-scoped utun default route) even
+# when the VPN does not demote the physical IPv6 default route to scoped (I).
+ACTIVE_TUN_IF="$(
+  /usr/sbin/netstat -rn -f inet | /usr/bin/awk '
+    ($1 == "1" || $1 == "1.0.0.0/8" || $1 == "128.0/1" || $1 == "128.0.0.0/1" || ($1 == "default" && $3 !~ /I/)) && $4 ~ /^utun[0-9]+$/ {
+      print $4
+      exit
+    }
+  '
+)"
+
 # Inspect current pf anchor rules (if pf is accessible)
 CURRENT_PF_RULES="$(/sbin/pfctl -a "$PF_ANCHOR" -s rules 2>/dev/null || true)"
 
@@ -300,16 +312,32 @@ if [[ -z "$TARGET_GW" ]]; then
   exit 0
 fi
 
-# Case 2: Physical interface IPv6 default route is NOT scoped (VPN is OFF)
+# Case 2: Physical interface IPv6 default route is NOT scoped
 if [[ "$TARGET_DEFAULT_FLAGS" != *I* ]]; then
+  # Physical en* already has a non-scoped IPv6 default route, so a manual 2000::/3
+  # route is unnecessary; remove any leftover 2000::/3 route.
   if [[ -n "$CURRENT_ROUTE" ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
       log "DRY-RUN: physical $TARGET_IF has non-scoped default ($TARGET_DEFAULT_FLAGS); would delete 2000::/3"
     else
       /sbin/route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
-      log "Removed 2000::/3 route (VPN inactive; $TARGET_IF has non-scoped default)"
+      log "Removed 2000::/3 route ($TARGET_IF has non-scoped default)"
     fi
-  elif [[ "$DRY_RUN" -eq 1 ]]; then
+  fi
+
+  # Case 2a: Split-TUN VPN (e.g. Clash Verge / Mihomo with ipv6: false) is active on utun*
+  # Keep pf IPv6 guard enabled so non-root apps/browsers cannot leak real IPv6 over en*
+  # while root (Tailscale) continues using native IPv6 via the non-scoped default route.
+  if [[ -n "$ACTIVE_TUN_IF" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: IPv4 TUN VPN active on $ACTIVE_TUN_IF (physical $TARGET_IF IPv6 default non-scoped); keeping pf IPv6 guard active"
+    fi
+    ensure_pf_guard "$TARGET_IF"
+    exit 0
+  fi
+
+  # Case 2b: No VPN active at all -> flush pf guard and restore normal dual-stack IPv6
+  if [[ "$DRY_RUN" -eq 1 ]]; then
     log "DRY-RUN: VPN inactive ($TARGET_IF default flags: $TARGET_DEFAULT_FLAGS), nothing to do"
   fi
   clear_pf_guard "VPN inactive"
