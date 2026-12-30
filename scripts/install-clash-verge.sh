@@ -104,6 +104,8 @@ fi
 
 PROFILES_DIR="$DATA_DIR/profiles"
 TARGET_SCRIPT="$PROFILES_DIR/Script.js"
+MERGE_YAML="$PROFILES_DIR/Merge.yaml"
+PROFILES_YAML="$DATA_DIR/profiles.yaml"
 CONFIG_YAML="$DATA_DIR/config.yaml"
 VERGE_YAML="$DATA_DIR/verge.yaml"
 
@@ -178,16 +180,20 @@ config_path, verge_path, raw_bypass, mode = sys.argv[1:5]
 dry_run = (mode == "dry-run")
 stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
 
+def normalize_cidr(raw_item):
+    s = raw_item.strip()
+    if not s:
+        return ""
+    if "/" not in s:
+        s = s + ("/128" if ":" in s else "/32")
+    return s
+
 def parse_bypass_cidrs(raw):
     out = []
     seen = set()
     for part in raw.split(","):
-        s = part.strip()
-        if not s:
-            continue
-        if "/" not in s:
-            s = s + "/32"
-        if s == "100.64.0.0/10":
+        s = normalize_cidr(part)
+        if not s or s == "100.64.0.0/10":
             continue
         if s not in seen:
             seen.add(s)
@@ -341,12 +347,8 @@ def patch_config_yaml(text, bypass_cidrs):
         merged_excludes = []
         seen = set()
         for item in existing_excludes + bypass_cidrs:
-            norm = item.strip()
-            if not norm:
-                continue
-            if "/" not in norm:
-                norm = norm + "/32"
-            if norm == "100.64.0.0/10":
+            norm = normalize_cidr(item)
+            if not norm or norm == "100.64.0.0/10":
                 continue
             if norm not in seen:
                 seen.add(norm)
@@ -437,14 +439,173 @@ if mode == "check":
 PY
 }
 
+# Helper: inspect existing Script.js, Merge.yaml, and profiles.yaml for user customizations
+inspect_existing_clash_setup() {
+  local desired_script="$1"
+  if ! command -v python3 >/dev/null 2>&1; then
+    return 0
+  fi
+
+  python3 - "$TARGET_SCRIPT" "$desired_script" "$MERGE_YAML" "$PROFILES_YAML" "$PROFILES_DIR" "$DRY_RUN" <<'PY'
+import os
+import re
+import sys
+
+target_script, desired_script, merge_yaml, profiles_yaml, profiles_dir, dry_run_arg = sys.argv[1:7]
+dry_run = (dry_run_arg == "1")
+
+def strip_js_comments(src):
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//.*", "", src)
+    return re.sub(r"\s+", " ", src).strip()
+
+def is_default_js_stub(src):
+    compact = strip_js_comments(src)
+    return compact in (
+        "",
+        "function main(config, profileName) { return config; }",
+        "function main(config) { return config; }",
+        "const main = (config, profileName) => config;",
+        "const main = (config) => config;",
+    )
+
+def non_default_merge_lines(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        active = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+    # Ignore Clash Verge Rev's default Merge.yaml template (`profile:\n  store-selected: true`)
+    if active == ["profile:", "store-selected: true"]:
+        return []
+    return active
+
+if not os.path.exists(target_script):
+    if dry_run:
+        print(f"[dry-run] Would create {target_script} (not present yet)")
+else:
+    with open(target_script, "r", encoding="utf-8", errors="replace") as f:
+        existing = f.read()
+    with open(desired_script, "r", encoding="utf-8", errors="replace") as f:
+        desired = f.read()
+
+    if existing == desired:
+        if dry_run:
+            print(f"Unchanged     : {target_script} (already matches latest network-privacy-kit)")
+    else:
+        is_kit_script = ("Reference: network-privacy-kit" in existing) or ("network-privacy-kit" in existing and "DOMESTIC_DOH" in existing)
+        line_count = len(existing.splitlines())
+
+        if is_kit_script:
+            if dry_run:
+                print(f"[dry-run] Would upgrade existing network-privacy-kit script {target_script} ({line_count} lines, auto-backed up)")
+            else:
+                print(f"Existing      : {target_script} (older network-privacy-kit script, upgrading with backup)")
+        elif is_default_js_stub(existing):
+            if dry_run:
+                print(f"[dry-run] Would replace default Clash Verge stub {target_script} (auto-backed up)")
+        else:
+            print(f"WARN: Existing CUSTOM {target_script} detected ({line_count} lines, not from network-privacy-kit)!")
+            print("      Installing network-privacy-kit will replace proxy-groups/rules/dns/sniffer (old file will be backed up as Script.js.bak.<timestamp>).")
+            print("      If you want to keep custom rules/groups, inspect or merge them before applying.")
+            if dry_run:
+                print(f"[dry-run] Would replace CUSTOM {target_script} (auto-backed up)")
+
+# Check global Merge.yaml for user-added overrides (ignoring default stub)
+merge_lines = non_default_merge_lines(merge_yaml)
+if merge_lines:
+    print(f"WARN: Custom global {merge_yaml} detected ({len(merge_lines)} active line(s)).")
+    print("      Check that it does not conflict with Script.js DNS/rules/proxy-groups.")
+
+# Check profiles.yaml for non-default per-profile merge/script overrides
+if os.path.exists(profiles_yaml):
+    with open(profiles_yaml, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    overrides = []
+    cur_name = None
+    for ln in lines:
+        if re.match(r"^\s*-\s+uid:", ln):
+            cur_name = None
+            continue
+        m_name = re.match(r"^\s*name:\s*(.+?)\s*$", ln)
+        if m_name:
+            cur_name = m_name.group(1).strip().strip("'\"")
+        m_ov = re.match(r"^\s*(merge|script):\s*(.+?)\s*$", ln)
+        if m_ov:
+            kind = m_ov.group(1)
+            val = m_ov.group(2).strip().strip("'\"")
+            if not val or val.lower() in ("null", "~", "none", '""', "''"):
+                continue
+            ext = ".yaml" if kind == "merge" else ".js"
+            ov_path = os.path.join(profiles_dir, val if val.endswith(ext) else (val + ext))
+            if kind == "merge":
+                if non_default_merge_lines(ov_path):
+                    overrides.append(f"{cur_name or '(profile)'} -> merge: {os.path.basename(ov_path)}")
+            else:
+                if os.path.exists(ov_path):
+                    with open(ov_path, "r", encoding="utf-8", errors="replace") as f:
+                        sc = f.read()
+                    if not is_default_js_stub(sc):
+                        overrides.append(f"{cur_name or '(profile)'} -> script: {os.path.basename(ov_path)}")
+    if overrides:
+        print("WARN: Custom per-profile Merge/Script override(s) found in profiles.yaml:")
+        for ov in overrides:
+            print(f"      - {ov}")
+        print("      Verify they do not override Script.js DNS or routing rules.")
+PY
+}
+
 WAS_RUNNING=0
 if pgrep -x "clash-verge" >/dev/null 2>&1; then
   WAS_RUNNING=1
 fi
 
+# 3. Prepare desired Script.js in a temp file (used for both --dry-run and apply)
+TMP_SCRIPT="$(mktemp "${TMPDIR:-/tmp}/clash-verge-script.XXXXXX")"
+trap 'rm -f "$TMP_SCRIPT" 2>/dev/null || true' EXIT
+
+if [[ "$DRY_RUN" -eq 1 && -n "$ENV_FILE" ]]; then
+  # Render TUN_BYPASS_IPS in memory/temp without modifying tracked/local repo files during --dry-run
+  python3 - "$ROOT_DIR/clash-verge/global-script.js" "$TMP_SCRIPT" "$TUN_BYPASS_IPS_VALUE" <<'PY'
+import json
+import sys
+
+src_path, dst_path, raw_bypass = sys.argv[1:4]
+cidrs = []
+seen = set()
+for part in raw_bypass.split(","):
+    s = part.strip()
+    if not s:
+        continue
+    if "/" not in s:
+        s = s + ("/128" if ":" in s else "/32")
+    if s == "100.64.0.0/10" or s in seen:
+        continue
+    seen.add(s)
+    cidrs.append(s)
+
+with open(src_path, "r", encoding="utf-8") as f:
+    content = f.read()
+
+replacement = "const TUN_BYPASS_IPS = " + json.dumps(cidrs) + ";"
+content = content.replace("const TUN_BYPASS_IPS = [];", replacement, 1)
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write(content)
+PY
+else
+  cp "$SRC_SCRIPT" "$TMP_SCRIPT"
+fi
+
+if [[ "$USE_JSDELIVR" -eq 1 ]]; then
+  TMP_MIRROR="${TMP_SCRIPT}.mirror"
+  sed 's|https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo|https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo|g' "$TMP_SCRIPT" > "$TMP_MIRROR"
+  mv -f "$TMP_MIRROR" "$TMP_SCRIPT"
+fi
+
+# Inspect existing Clash Verge script & override files before making changes
+inspect_existing_clash_setup "$TMP_SCRIPT"
+
 # Dry-run preview
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "[dry-run] Would install $SRC_SCRIPT -> $TARGET_SCRIPT"
   if [[ "$SCRIPT_ONLY" -eq 0 ]]; then
     if [[ "$WAS_RUNNING" -eq 1 && "$NO_RESTART" -eq 0 ]]; then
       echo "[dry-run] Would gracefully quit Clash Verge before editing config.yaml / verge.yaml (if changed) and relaunch afterward"
@@ -454,15 +615,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-# 3. Prepare desired Script.js and check if anything actually needs updating
 mkdir -p "$PROFILES_DIR"
-TMP_SCRIPT="${TARGET_SCRIPT}.tmp.$$"
-trap 'rm -f "$TMP_SCRIPT" 2>/dev/null || true' EXIT
-if [[ "$USE_JSDELIVR" -eq 1 ]]; then
-  sed 's|https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo|https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo|g' "$SRC_SCRIPT" > "$TMP_SCRIPT"
-else
-  cp "$SRC_SCRIPT" "$TMP_SCRIPT"
-fi
 
 SCRIPT_CHANGED=1
 if [[ -f "$TARGET_SCRIPT" ]] && cmp -s "$TMP_SCRIPT" "$TARGET_SCRIPT"; then
@@ -527,7 +680,8 @@ else
     cp -p "$TARGET_SCRIPT" "$BACKUP"
     echo "Backed up old : $BACKUP"
   fi
-  mv -f "$TMP_SCRIPT" "$TARGET_SCRIPT"
+  install -m 0644 "$TMP_SCRIPT" "$TARGET_SCRIPT"
+  rm -f "$TMP_SCRIPT"
   echo "Installed     : $TARGET_SCRIPT"
 fi
 

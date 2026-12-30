@@ -14,6 +14,9 @@ set -euo pipefail
 
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 PASS_COUNT=0
 WARN_COUNT=0
 FAIL_COUNT=0
@@ -189,6 +192,28 @@ else
   echo "Tailscale mode     : Pure anti-leak (no Tailscale active)"
 fi
 echo "Privilege level    : $([[ "$EUID" -eq 0 ]] && echo "root (full kernel pfctl checks enabled)" || echo "user (run with sudo for live pfctl checks)")"
+
+echo ""
+echo "=== 0. Installed Daemon Version Check ==="
+DAEMON_OUTDATED=0
+DAEMON_MISSING=0
+for daemon_name in claude-pf-guard.sh ensure-ipv6-route.sh shadowrocket-watchdog.sh; do
+  repo_file="${ROOT_DIR}/macos/libexec/${daemon_name}"
+  inst_file="/usr/local/libexec/${daemon_name}"
+  if [[ ! -f "$repo_file" ]]; then
+    continue
+  fi
+  if [[ ! -f "$inst_file" ]]; then
+    DAEMON_MISSING=$((DAEMON_MISSING + 1))
+    warn "Installed daemon missing: ${inst_file} (run 'sudo bash install.sh')"
+  elif ! /usr/bin/cmp -s "$repo_file" "$inst_file"; then
+    DAEMON_OUTDATED=$((DAEMON_OUTDATED + 1))
+    warn "Installed daemon differs from repo: ${inst_file} (re-run 'sudo bash install.sh' to upgrade)"
+  fi
+done
+if (( DAEMON_MISSING == 0 && DAEMON_OUTDATED == 0 )); then
+  pass "All installed /usr/local/libexec daemon scripts match current repo"
+fi
 
 echo ""
 echo "=== 1. Proxy & DNS Anti-Leak ==="

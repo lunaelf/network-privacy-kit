@@ -612,6 +612,7 @@ if [[ "$PLATFORM" == "macos" ]]; then
   fi
   if [[ "$ROUTING_ONLY" -eq 0 ]]; then
     echo "  2. Modules (配置 → 模块): ensure the imported .sgmodule switch(es) are ON."
+    echo "     (If upgrading an older module: remove any duplicate old entry, then toggle the module OFF -> ON to recompile rule.db.)"
   fi
 
   if [[ "$NO_RECONNECT" -eq 0 && -t 0 ]]; then

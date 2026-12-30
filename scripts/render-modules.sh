@@ -121,7 +121,12 @@ if [[ -n "$tun_excluded_routes" ]]; then
   mv -f "$tmp_bypass" "$BYPASS_OUT"
   echo "Rendered: $BYPASS_OUT"
 else
-  echo "Skipped: $BYPASS_OUT (TUN_BYPASS_IPS is empty in $ENV_FILE)"
+  if [[ -f "$BYPASS_OUT" ]]; then
+    rm -f "$BYPASS_OUT"
+    echo "Removed stale: $BYPASS_OUT (TUN_BYPASS_IPS is empty in $ENV_FILE)"
+  else
+    echo "Skipped: $BYPASS_OUT (TUN_BYPASS_IPS is empty in $ENV_FILE)"
+  fi
 fi
 
 # 3. Render local Clash Verge global script (injects TUN_BYPASS_IPS from .env)

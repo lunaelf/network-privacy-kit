@@ -7,15 +7,18 @@
 支持直接使用 **Codex**、**Claude Code** 或 **Antigravity** 交互式完成环境体检、配置、模块渲染与验收。打开任意一款工具，直接粘贴以下提示词即可（无需提前手动 `git clone`）：
 
 ```text
-请帮我按 https://github.com/lunaelf/network-privacy-kit 完成本机网络防泄漏配置（如当前不在该仓库目录，请先 clone 到本地并进入目录）。
+请帮我按 https://github.com/lunaelf/network-privacy-kit 完成本机网络防泄漏配置（如当前不在该仓库目录，请先 clone 到本地并进入目录；如本地已有该仓库，先检查 `git status` 并拉取最新 `origin/main`，保留已有 `.env` 不覆盖）。
 
 请按以下节奏执行：
-1. 先阅读 README.md，对本机做只读环境体检（macOS、Shadowrocket / Clash Verge Rev 状态、当前网卡与 IPv6、是否安装 Tailscale 以及是否为官网 Standalone 版 UID 0），并汇报结果。
-2. 改动系统前，先向我确认需求（macOS 使用 Shadowrocket 还是 Clash Verge Rev、是否需要配置 iPhone/iOS、有无需要绕过 TUN 的服务器 IP、是否使用 Tailscale）；如果不使用 Tailscale，直接走纯防泄漏路径，无需配置 `.env` 里的 Tailscale 项或 `/etc/resolver/ts.net`；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./scripts/render-modules.sh`。
-3. 执行任何 `sudo` 命令（如 `install.sh`、可选的 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认；仅在我确认要使用 Tailscale 且检测到 App Store 沙盒版时，才提醒更换官网版。
+1. 先阅读 README.md，对本机做只读环境体检并汇报结果：
+   - macOS、当前网卡与 IPv6 状态、是否安装 Tailscale 以及是否为官网 Standalone 版（UID 0）；
+   - 是否已安装旧版本本项目（对比 `/usr/local/libexec/` 已装脚本与仓库最新版本、`pf` 锚点及已有 `.env`）；
+   - Shadowrocket 与 Clash Verge Rev 当前运行状态及已有配置（如 Clash Verge 现有的 `profiles/Script.js` 是默认模板、旧版套件脚本还是用户自定义脚本，`config.yaml`、`verge.yaml`、`profiles.yaml` / `Merge.yaml` 是否有自定义覆写）。
+2. 改动系统前，先向我确认需求（macOS 使用 Shadowrocket 还是 Clash Verge Rev、是否需要配置 iPhone/iOS、有无需要绕过 TUN 的服务器 IP、是否使用 Tailscale）；若本地已有 `.env`，先保留已有项并按需合并；若检测到已有自定义客户端配置（如 Clash Verge 自定义 `Script.js` / 订阅分组或 Shadowrocket 已有分流配置），先说明覆盖影响并确认是直接替换（自动备份）还是保留/合并自定义规则。不使用 Tailscale 时走纯防泄漏路径，无需配置 `.env` 里的 Tailscale 项或 `/etc/resolver/ts.net`；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./scripts/render-modules.sh`。
+3. 执行任何 `sudo` 命令（如首次安装或旧版升级时运行 `install.sh`、可选的 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认（若已装守护脚本与仓库一致则可跳过 `install.sh`）；仅在我确认要使用 Tailscale 且检测到 App Store 沙盒版时，才提醒更换官网版。
 4. 配置代理客户端（按我的选择二选一，避免同时开启两个 TUN）：
-   - Shadowrocket：运行 `./scripts/import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`）与独立 `.sgmodule` 模块；若需配置 iPhone 则运行 `./scripts/import-shadowrocket.sh --ios`（无 Tailscale 时会自动剥离内置 TAILSCALE 规则）生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
-   - Clash Verge Rev：确认我已导入节点订阅并完成首次 TUN 服务授权后，运行 `./scripts/install-clash-verge.sh` 自动同步 `profiles/Script.js`、`config.yaml` 与 `verge.yaml` 并重启 Clash Verge 生效。
+   - Shadowrocket：运行 `./scripts/import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`，并提醒确认策略组含 `PROXY` 且无 `100.64.0.0/10` 写入 `tun-excluded-routes` 等冲突）与独立 `.sgmodule` 模块；若为旧版模块升级，提醒我删除重复旧模块并将新模块开关关闭再重新打开以刷新 `rule.db`；若需配置 iPhone 则运行 `./scripts/import-shadowrocket.sh --ios`（无 Tailscale 时会自动剥离内置 TAILSCALE 规则）生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
+   - Clash Verge Rev：确认我已导入节点订阅并完成首次 TUN 服务授权后，先运行 `./scripts/install-clash-verge.sh --dry-run` 展示 diff 与已有配置冲突提示，经我确认（所有被改文件均会自动生成 `.bak` 备份；若我要求保留旧 `Script.js` 中的自定义规则/分组则先合并后再安装）后再执行 `./scripts/install-clash-verge.sh` 自动同步并重启生效。
 5. 我确认重连/重启后，自动运行 `sudo ./scripts/verify.sh` 汇总全部验收结果，并给出浏览器防泄漏检测链接；全程遵循 README 中的避坑说明，不要提交 `.env`、渲染生成的 `.sgmodule` 或 `clash-verge/global-script.local.js`。
 ```
 
