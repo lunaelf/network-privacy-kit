@@ -13,6 +13,9 @@ IPV6_PLIST="/Library/LaunchDaemons/com.local.ensure-ipv6-route.plist"
 CLAUDE_SCRIPT="/usr/local/libexec/claude-pf-guard.sh"
 CLAUDE_PLIST="/Library/LaunchDaemons/com.local.claude-guard.plist"
 CLAUDE_BIN="/usr/local/bin/claude-guard"
+WATCHDOG_SCRIPT="/usr/local/libexec/shadowrocket-watchdog.sh"
+WATCHDOG_BIN="/usr/local/bin/shadowrocket-watchdog"
+WATCHDOG_LABEL="com.local.shadowrocket-watchdog"
 
 PF_CONF="/etc/pf.conf"
 CLAUDE_ANCHOR="com.local.claude-guard"
@@ -28,10 +31,12 @@ install -o root -g wheel -m 0755 "$SCRIPT_DIR/ensure-ipv6-route.sh" "$IPV6_SCRIP
 install -o root -g wheel -m 0644 "$SCRIPT_DIR/com.local.ensure-ipv6-route.plist" "$IPV6_PLIST"
 install -o root -g wheel -m 0755 "$SCRIPT_DIR/claude-pf-guard.sh" "$CLAUDE_SCRIPT"
 install -o root -g wheel -m 0644 "$SCRIPT_DIR/com.local.claude-guard.plist" "$CLAUDE_PLIST"
+install -o root -g wheel -m 0755 "$SCRIPT_DIR/shadowrocket-watchdog.sh" "$WATCHDOG_SCRIPT"
 ln -sf "$CLAUDE_SCRIPT" "$CLAUDE_BIN"
+ln -sf "$WATCHDOG_SCRIPT" "$WATCHDOG_BIN"
 
 # Clear any quarantine / extended attributes inherited from AirDrop, Taildrop, or zip extraction
-xattr -cr "$IPV6_SCRIPT" "$IPV6_PLIST" "$CLAUDE_SCRIPT" "$CLAUDE_PLIST" 2>/dev/null || true
+xattr -cr "$IPV6_SCRIPT" "$IPV6_PLIST" "$CLAUDE_SCRIPT" "$CLAUDE_PLIST" "$WATCHDOG_SCRIPT" 2>/dev/null || true
 
 # Seed anchor files before editing/validating /etc/pf.conf
 if [[ ! -f "$IPV6_ANCHOR_FILE" ]]; then
@@ -101,12 +106,59 @@ done
 # Ensure fresh state and kill any pre-existing direct states to Anthropic CIDRs
 "$CLAUDE_SCRIPT" on >/dev/null 2>&1 || true
 
+# Install & load user-session LaunchAgent for Shadowrocket auto-recovery watchdog
+TARGET_USER="${SUDO_USER:-}"
+if [[ -z "$TARGET_USER" || "$TARGET_USER" == "root" ]]; then
+  console_user="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [[ -n "$console_user" && "$console_user" != "root" && "$console_user" != "loginwindow" ]]; then
+    TARGET_USER="$console_user"
+  fi
+fi
+
+WATCHDOG_INSTALLED=0
+if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
+  TARGET_UID="$(id -u "$TARGET_USER" 2>/dev/null || true)"
+  TARGET_GROUP="$(id -gn "$TARGET_USER" 2>/dev/null || echo staff)"
+  TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+  if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" && -d "$TARGET_HOME" ]]; then
+    USER_AGENTS_DIR="${TARGET_HOME}/Library/LaunchAgents"
+    USER_LOGS_DIR="${TARGET_HOME}/Library/Logs"
+    WATCHDOG_PLIST="${USER_AGENTS_DIR}/${WATCHDOG_LABEL}.plist"
+    WATCHDOG_LOG="${USER_LOGS_DIR}/shadowrocket-watchdog.log"
+
+    mkdir -p "$USER_AGENTS_DIR" "$USER_LOGS_DIR"
+    chown "${TARGET_USER}:${TARGET_GROUP}" "$USER_AGENTS_DIR" "$USER_LOGS_DIR"
+
+    sed "s|__WATCHDOG_LOG_PATH__|${WATCHDOG_LOG}|g" \
+      "$SCRIPT_DIR/com.local.shadowrocket-watchdog.plist" > "$WATCHDOG_PLIST"
+    chown "${TARGET_USER}:${TARGET_GROUP}" "$WATCHDOG_PLIST"
+    chmod 0644 "$WATCHDOG_PLIST"
+    xattr -cr "$WATCHDOG_PLIST" 2>/dev/null || true
+
+    launchctl bootout "gui/${TARGET_UID}/${WATCHDOG_LABEL}" 2>/dev/null || true
+    launchctl bootout "gui/${TARGET_UID}" "$WATCHDOG_PLIST" 2>/dev/null || true
+    sleep 1
+    launchctl enable "gui/${TARGET_UID}/${WATCHDOG_LABEL}" 2>/dev/null || true
+    if launchctl bootstrap "gui/${TARGET_UID}" "$WATCHDOG_PLIST" 2>/dev/null; then
+      launchctl kickstart -k "gui/${TARGET_UID}/${WATCHDOG_LABEL}" 2>/dev/null || true
+      WATCHDOG_INSTALLED=1
+    else
+      echo "WARN: Could not bootstrap ${WATCHDOG_LABEL} into gui/${TARGET_UID} (user GUI session inactive?)."
+      echo "      It will load automatically on next login, or run: launchctl bootstrap gui/\$(id -u) \"$WATCHDOG_PLIST\""
+    fi
+  fi
+fi
+
 echo ""
-echo "Installed and started com.local.claude-guard and com.local.ensure-ipv6-route."
-echo "CLI shortcut available: claude-guard [status|test|on|off|sync]"
+echo "Installed and started com.local.claude-guard, com.local.ensure-ipv6-route, and ${WATCHDOG_LABEL}."
+echo "CLI shortcuts available:"
+echo "  claude-guard [status|test|on|off|sync]"
+echo "  shadowrocket-watchdog [status|check|reconnect|on|off]"
 echo ""
 echo "=== PF Status ==="
 pfctl -s info 2>/dev/null | grep '^Status:' || true
+echo "Main anchors:"
+pfctl -s anchors 2>/dev/null | grep '^com\.local\.' || echo "(none)"
 echo ""
 echo "=== Active ${CLAUDE_ANCHOR} rules ==="
 pfctl -a "$CLAUDE_ANCHOR" -s rules 2>/dev/null | grep -E '^(block|pass out quick on lo0|pass out quick on utun7)' || pfctl -a "$CLAUDE_ANCHOR" -s rules 2>/dev/null || echo "(empty)"
@@ -119,3 +171,8 @@ netstat -rn -f inet6 | grep '^2000::/3' || echo "(not present - check /var/log/e
 echo ""
 echo "=== Active ${IPV6_ANCHOR} rules ==="
 pfctl -a "$IPV6_ANCHOR" -s rules 2>/dev/null || echo "(empty)"
+if [[ "$WATCHDOG_INSTALLED" -eq 1 ]]; then
+  echo ""
+  echo "=== Shadowrocket Watchdog (${TARGET_USER}) ==="
+  sudo -u "$TARGET_USER" "$WATCHDOG_BIN" status 2>/dev/null || true
+fi

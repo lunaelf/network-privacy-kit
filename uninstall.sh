@@ -11,6 +11,9 @@ IPV6_PLIST="/Library/LaunchDaemons/com.local.ensure-ipv6-route.plist"
 CLAUDE_SCRIPT="/usr/local/libexec/claude-pf-guard.sh"
 CLAUDE_PLIST="/Library/LaunchDaemons/com.local.claude-guard.plist"
 CLAUDE_BIN="/usr/local/bin/claude-guard"
+WATCHDOG_SCRIPT="/usr/local/libexec/shadowrocket-watchdog.sh"
+WATCHDOG_BIN="/usr/local/bin/shadowrocket-watchdog"
+WATCHDOG_LABEL="com.local.shadowrocket-watchdog"
 
 PF_CONF="/etc/pf.conf"
 CLAUDE_ANCHOR="com.local.claude-guard"
@@ -25,8 +28,29 @@ launchctl bootout system "$CLAUDE_PLIST" 2>/dev/null || true
 launchctl bootout system/com.local.ensure-ipv6-route 2>/dev/null || true
 launchctl bootout system "$IPV6_PLIST" 2>/dev/null || true
 
+# Unload and remove user-session Shadowrocket watchdog LaunchAgent
+TARGET_USER="${SUDO_USER:-}"
+if [[ -z "$TARGET_USER" || "$TARGET_USER" == "root" ]]; then
+  console_user="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [[ -n "$console_user" && "$console_user" != "root" && "$console_user" != "loginwindow" ]]; then
+    TARGET_USER="$console_user"
+  fi
+fi
+if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
+  TARGET_UID="$(id -u "$TARGET_USER" 2>/dev/null || true)"
+  TARGET_HOME="$(dscl . -read "/Users/${TARGET_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+  if [[ -n "$TARGET_UID" && -n "$TARGET_HOME" ]]; then
+    WATCHDOG_PLIST="${TARGET_HOME}/Library/LaunchAgents/${WATCHDOG_LABEL}.plist"
+    launchctl bootout "gui/${TARGET_UID}/${WATCHDOG_LABEL}" 2>/dev/null || true
+    launchctl bootout "gui/${TARGET_UID}" "$WATCHDOG_PLIST" 2>/dev/null || true
+    rm -f "$WATCHDOG_PLIST"
+    rm -rf "${TARGET_HOME}/Library/Application Support/network-privacy-kit/watchdog"
+  fi
+fi
+
 rm -f "$CLAUDE_PLIST" "$CLAUDE_SCRIPT" "$CLAUDE_BIN"
 rm -f "$IPV6_PLIST" "$IPV6_SCRIPT"
+rm -f "$WATCHDOG_SCRIPT" "$WATCHDOG_BIN"
 rm -f /var/db/claude-guard.paused /var/db/claude-guard.last-refresh
 
 route -n delete -inet6 2000::/3 >/dev/null 2>&1 || true
@@ -48,4 +72,4 @@ if grep -q -E "(${CLAUDE_ANCHOR}|${IPV6_ANCHOR})" "$PF_CONF"; then
   pfctl -f "$PF_CONF" >/dev/null 2>&1 || true
 fi
 
-echo "Uninstalled com.local.claude-guard and com.local.ensure-ipv6-route, removed 2000::/3 route, and cleaned up pf anchors."
+echo "Uninstalled com.local.claude-guard, com.local.ensure-ipv6-route, and ${WATCHDOG_LABEL}; removed 2000::/3 route and cleaned up pf anchors."

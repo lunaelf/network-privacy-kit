@@ -19,6 +19,10 @@ if [[ "${1:-}" == "--dry-run" ]]; then
   DRY_RUN=1
 fi
 
+PF_CONF="/etc/pf.conf"
+PF_LOCK_DIR="/var/run/com.local.pf-conf.lock"
+CLAUDE_ANCHOR="com.local.claude-guard"
+CLAUDE_ANCHOR_FILE="/etc/pf.anchors/${CLAUDE_ANCHOR}"
 PF_ANCHOR="com.local.ipv6-guard"
 PF_ANCHOR_FILE="/etc/pf.anchors/${PF_ANCHOR}"
 LOG_FILE="/var/log/ensure-ipv6-route.log"
@@ -120,6 +124,121 @@ clear_pf_guard() {
   fi
 }
 
+acquire_pf_conf_lock() {
+  local attempts=0
+  while ! /bin/mkdir "$PF_LOCK_DIR" 2>/dev/null; do
+    if [[ -d "$PF_LOCK_DIR" ]]; then
+      local now mtime
+      now="$(/bin/date '+%s')"
+      mtime="$(/usr/bin/stat -f '%m' "$PF_LOCK_DIR" 2>/dev/null || echo "$now")"
+      if (( now - mtime > 60 )); then
+        /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
+        continue
+      fi
+    fi
+    attempts=$(( attempts + 1 ))
+    if (( attempts >= 50 )); then
+      return 1
+    fi
+    /bin/sleep 0.1
+  done
+  return 0
+}
+
+release_pf_conf_lock() {
+  /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
+}
+
+# Self-heal /etc/pf.conf if a macOS software update resets it to Apple defaults,
+# keeping com.local.claude-guard BEFORE com.local.ipv6-guard when present.
+ensure_pf_conf_anchors() {
+  local conf_ok=0
+  local kernel_ok=0
+
+  if /usr/bin/grep -q "anchor \"${PF_ANCHOR}\"" "$PF_CONF" 2>/dev/null \
+    && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
+    conf_ok=1
+  fi
+  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    kernel_ok=1
+  fi
+
+  if [[ "$conf_ok" -eq 1 && "$kernel_ok" -eq 1 ]]; then
+    return 0
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: would repair/reload $PF_CONF so kernel attaches anchor $PF_ANCHOR (conf_ok=$conf_ok kernel_ok=$kernel_ok)"
+    return 0
+  fi
+
+  if ! acquire_pf_conf_lock; then
+    log "WARN: timed out waiting for $PF_LOCK_DIR; skipping $PF_CONF repair"
+    return 1
+  fi
+
+  conf_ok=0
+  kernel_ok=0
+  if /usr/bin/grep -q "anchor \"${PF_ANCHOR}\"" "$PF_CONF" 2>/dev/null \
+    && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
+    conf_ok=1
+  fi
+  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    kernel_ok=1
+  fi
+
+  if [[ "$conf_ok" -eq 0 ]]; then
+    local include_claude=0
+    if [[ -f "$CLAUDE_ANCHOR_FILE" || -x /usr/local/libexec/claude-pf-guard.sh ]]; then
+      include_claude=1
+      if [[ ! -f "$CLAUDE_ANCHOR_FILE" ]]; then
+        : > "$CLAUDE_ANCHOR_FILE"
+        /usr/sbin/chown root:wheel "$CLAUDE_ANCHOR_FILE" 2>/dev/null || true
+        /bin/chmod 0644 "$CLAUDE_ANCHOR_FILE" 2>/dev/null || true
+      fi
+    fi
+
+    local tmp_pf="${PF_CONF}.tmp.$$"
+    /usr/bin/grep -v -E "(# Local Claude/Anthropic direct-egress guard|# Local IPv6 leak guard|${CLAUDE_ANCHOR}|${PF_ANCHOR})" "$PF_CONF" \
+      | /usr/bin/awk '{ lines[NR] = $0 } END { n = NR; while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print lines[i] }' > "$tmp_pf"
+
+    if [[ "$include_claude" -eq 1 ]]; then
+      cat >> "$tmp_pf" <<EOF
+
+# Local Claude/Anthropic direct-egress guard (always block non-tunnel traffic to Claude/Anthropic)
+anchor "${CLAUDE_ANCHOR}"
+load anchor "${CLAUDE_ANCHOR}" from "${CLAUDE_ANCHOR_FILE}"
+EOF
+    fi
+    cat >> "$tmp_pf" <<EOF
+
+# Local IPv6 leak guard (allow root/Tailscale only on physical en* when VPN active)
+anchor "${PF_ANCHOR}"
+load anchor "${PF_ANCHOR}" from "${PF_ANCHOR_FILE}"
+EOF
+
+    if /sbin/pfctl -nvf "$tmp_pf" >/dev/null 2>&1; then
+      /bin/cp -p "$PF_CONF" "${PF_CONF}.bak.$(/bin/date '+%Y%m%d%H%M%S')" 2>/dev/null || true
+      /bin/mv -f "$tmp_pf" "$PF_CONF"
+      /usr/sbin/chown root:wheel "$PF_CONF" 2>/dev/null || true
+      /bin/chmod 0644 "$PF_CONF" 2>/dev/null || true
+      /sbin/pfctl -f "$PF_CONF" >/dev/null 2>&1 || true
+      log "Self-healed $PF_CONF (re-attached $PF_ANCHOR after system update/reset)"
+    else
+      /bin/rm -f "$tmp_pf"
+      log "ERROR: self-healed $PF_CONF failed pfctl syntax validation; keeping existing file"
+      release_pf_conf_lock
+      return 1
+    fi
+  elif [[ "$kernel_ok" -eq 0 ]]; then
+    /sbin/pfctl -f "$PF_CONF" >/dev/null 2>&1 || true
+    log "Reloaded $PF_CONF to attach missing kernel anchor $PF_ANCHOR"
+  fi
+
+  release_pf_conf_lock
+  return 0
+}
+
 ensure_pf_guard() {
   local iface="$1"
   local desired_rules
@@ -136,15 +255,20 @@ EOF
     pf_enabled=1
   fi
 
-  if [[ "$CURRENT_PF_RULES" == "$desired_rules" && "$pf_enabled" -eq 1 ]]; then
+  local anchor_attached=0
+  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    anchor_attached=1
+  fi
+
+  if [[ "$CURRENT_PF_RULES" == "$desired_rules" && "$pf_enabled" -eq 1 && "$anchor_attached" -eq 1 ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      log "DRY-RUN: pf anchor $PF_ANCHOR already active for $iface"
+      log "DRY-RUN: pf anchor $PF_ANCHOR already active and attached for $iface"
     fi
     return 0
   fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "DRY-RUN: would load pf anchor $PF_ANCHOR for $iface (root-only 2000::/3 TCP/UDP) and ensure pf enabled"
+    log "DRY-RUN: would load pf anchor $PF_ANCHOR for $iface (root-only 2000::/3 TCP/UDP), ensure $PF_CONF attaches it, and ensure pf enabled"
     return 0
   fi
 
@@ -152,6 +276,7 @@ EOF
     : > "$PF_ANCHOR_FILE"
   fi
   printf '%s\n' "$desired_rules" > "$PF_ANCHOR_FILE"
+  ensure_pf_conf_anchors
   /sbin/pfctl -a "$PF_ANCHOR" -f "$PF_ANCHOR_FILE" >/dev/null 2>&1
   if [[ "$pf_enabled" -eq 0 ]]; then
     /sbin/pfctl -E >/dev/null 2>&1 || true

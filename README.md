@@ -4,17 +4,21 @@
 
 ## 核心设计目标
 
-1. **严格防 DNS 泄漏**：默认/海外域名经代理走加密 DoH（`1.1.1.1#proxy` / `8.8.8.8#proxy`），直连规则走国内 IP 加密 DoH（`223.5.5.5` / `1.12.12.12`），全量劫持明文 UDP 53（`hijack-dns = *:53`），关闭系统明文 DNS 回退。
+1. **严格防 DNS 泄漏（纯 DoH 多 IP 冗余）**：默认/海外域名经代理走双节点 Cloudflare DoH（`1.1.1.1#proxy` / `1.0.0.1#proxy`，备用 Google `8.8.8.8#proxy` / `8.8.4.4#proxy`），直连规则与节点解析走国内 4-IP 双厂商加密 DoH（`223.5.5.5` / `1.12.12.12` / `223.6.6.6` / `120.53.53.53`），全量劫持明文 UDP 53（`hijack-dns = *:53`），关闭系统明文 DNS 回退与直连失败静默切代理（`dns-direct-system = false`、`dns-direct-fallback-proxy = false`）。
 2. **严格防 WebRTC 与 IPv6 泄漏**：
    - Shadowrocket 保持 `ipv6 = false`，WebRTC STUN/TURN（UDP `3478`/`19302`/`5349`、TCP `5349`、`stun`/`turn` 域名）全部走 `PROXY`；不支持 UDP 的节点直接 `REJECT`，不静默回退 `DIRECT`。
    - macOS 开启 VPN 时，通过 `pf` 锚点 `com.local.ipv6-guard` **仅放行 `root`（UID 0，即 Tailscale 系统扩展）访问公网 IPv6（`2000::/3`）**，拦截所有普通用户进程（浏览器、桌面 App、`mDNSResponder` 等）直连公网 IPv6，从系统层杜绝 IPv6 字面量探测与 IPv6 WebRTC 泄漏。
-3. **24/7 系统层 Claude/Anthropic 防直连兜底（`com.local.claude-guard`）**：
+3. **24/7 系统层 Claude/Anthropic 防直连兜底（`com.local.claude-guard`）与 `/etc/pf.conf` 自愈**：
    - 通过独立常驻 `pf` 锚点 `com.local.claude-guard`（在 `/etc/pf.conf` 中位于 `com.local.ipv6-guard` 之前），仅放行 `lo0` 与 `utun*`（Shadowrocket / Tailscale 隧道）访问 `<claude_blocked>`，**永久阻断**所有物理网卡（`en*` 等）对 Anthropic/Claude IPv4 + IPv6 的直连出站（即时返回 TCP RST / ICMP Unreachable）。
    - 覆盖 Anthropic 官方 `AS399358` 全量静态网段（`160.79.104.0/21`、`153.61.208.0/20`、`38.46.212.0/24`、`38.84.152.0/24`、`209.249.57.0/24`、`2607:6bc0::/32`）以及通过加密 DoH 定期同步的非 AS399358 端点（如 `downloads.claude.ai`、`anthropic.auth0.com`），并过滤私网/FakeIP/Tailscale 地址。
-   - **零窗口期、零副作用**：即使在开机阶段、休眠唤醒、切 Wi-Fi、Shadowrocket `PacketTunnel` 崩溃重启或手动断开 VPN 期间，规则也始终在内核态生效（不会随 VPN 断开清空），覆盖浏览器、Claude Desktop、Claude Code CLI 与所有后台进程；同时不影响 Shadowrocket `DIRECT` 国内直连、Tailscale P2P 与代理节点切换。
+   - **零窗口期、零副作用、系统升级自动自愈**：即使在开机阶段、休眠唤醒、切 Wi-Fi、Shadowrocket `PacketTunnel` 崩溃重启或手动断开 VPN 期间，规则也始终在内核态生效；若 macOS 系统更新重置了 `/etc/pf.conf`，两个守护进程会通过原子锁自动检测并重新挂载双锚点，避免静默失效。
 4. **Tailscale 原生双栈 P2P + MagicDNS 无冲突**：
    - macOS 上通过 `ensure-ipv6-route.sh` 在 VPN 降级物理口 IPv6 默认路由为 scoped（`UGcIg`）时动态维护 `2000::/3 -> fe80::...%en*`，使 Tailscale 系统扩展保留原生公网 IPv4 + IPv6 P2P 打洞能力；关闭 VPN 时自动撤回 `2000::/3` 并清空 `pf` 规则，恢复正常双栈。
    - 关闭 Tailscale 全局 DNS 接管（`--accept-dns=false`），仅通过 macOS 原生 `/etc/resolver/ts.net` 将 `*.ts.net` 定向到 `100.100.100.100`，零全局 DNS 干扰。
+5. **Shadowrocket `MacPacketTunnel` 僵死自动自愈（`com.local.shadowrocket-watchdog`）**：
+   - 用户态 `LaunchAgent` 仅在 Shadowrocket 处于 `Connected` 且物理网卡 `en*` 本身联网正常时工作：
+     - **底层接口 / IP 变更主动重建**：当 Wi-Fi 切换、私有无线局域网地址轮换或 DHCP 换 IP 而 `MacPacketTunnel` 仍是旧 PID 时，自动通过 `scutil --nc stop` 触发 OnDemand 在 1~2 秒内无缝重建，根治旧进程 `direct-dns-server` socket 僵死导致的国内站点超时/绕海外 CDN 问题。
+     - **同 IP 僵死被动兜底**：休眠唤醒、光猫 PPPoE 重拨或 `libdispatch` 异常导致本地 DNS（`198.18.0.2`）、国内直连双 URL 或海外代理双 URL 连续 2 次（间隔 15s）同时失败时，自动重连并带指数退避（3m → 10m → 30m → 60m），避免远端节点真故障时误杀或循环断网。
 
 ---
 
@@ -24,10 +28,12 @@
 | :--- | :--- |
 | `claude-pf-guard.sh` | 24/7 常驻 `pf` 锚点 `com.local.claude-guard` 管理脚本（阻断非隧道直连 Claude/Anthropic，支持 `status`/`test`/`on`/`off`/`sync`） |
 | `com.local.claude-guard.plist` | `claude-pf-guard.sh` 的 macOS `LaunchDaemon`（开机即启用 `pf`、每 6 小时 DoH 增量刷新） |
-| `ensure-ipv6-route.sh` | 动态维护 `2000::/3` 路由与 `pf` 锚点 `com.local.ipv6-guard` 的核心脚本（支持 `--dry-run`） |
+| `ensure-ipv6-route.sh` | 动态维护 `2000::/3` 路由与 `pf` 锚点 `com.local.ipv6-guard` 的核心脚本（支持 `--dry-run` 与 `/etc/pf.conf` 自愈） |
 | `com.local.ensure-ipv6-route.plist` | macOS `LaunchDaemon` 配置（`StartInterval=60s` + `WatchPaths` 事件即时触发） |
-| `install.sh` | 一键安装脚本（配置 `/etc/pf.conf` 双锚点、去 quarantine 属性、注册并启动两个守护进程、安装 `claude-guard` 命令） |
-| `uninstall.sh` | 一键卸载脚本（停止守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点） |
+| `shadowrocket-watchdog.sh` | Shadowrocket `MacPacketTunnel` 僵死自动自愈脚本（底层 IP 变更重建 + 双 URL 2-strike 健康巡检 + 指数退避，支持 `status`/`check`/`reconnect`/`on`/`off`/`--dry-run`） |
+| `com.local.shadowrocket-watchdog.plist` | 用户态 `LaunchAgent` 模板（安装到 `~/Library/LaunchAgents/`，`StartInterval=60s` + `WatchPaths`） |
+| `install.sh` | 一键安装脚本（配置 `/etc/pf.conf` 双锚点、去 quarantine 属性、注册并启动两个 `LaunchDaemon` 与用户态 `shadowrocket-watchdog` `LaunchAgent`、安装 `claude-guard` / `shadowrocket-watchdog` 命令） |
+| `uninstall.sh` | 一键卸载脚本（停止所有守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点与 watchdog 状态） |
 | `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块 |
 | `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule` | macOS 版 Shadowrocket 服务器直连模块（通过 `tun-excluded-routes` 绕过 `utun*`，可与防泄漏模块同时启用） |
 | `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule` | iOS 版 Shadowrocket 防泄漏模块（含内置 `TAILSCALE` 出口与静态 `[Host]` 映射） |
@@ -107,12 +113,14 @@ sudo tailscale netcheck | head -n 15
 # 7. 验证 Claude/Anthropic 防直连兜底（直连物理网卡秒拒，走 Shadowrocket 正常）
 claude-guard test
 sudo claude-guard status
+
+# 8. 检查 Shadowrocket 自动自愈守护状态与实时探测
+shadowrocket-watchdog status
 ```
 
-> 如需临时关闭或恢复 Claude 防直连规则（无需卸载）：
-> - 暂停：`sudo claude-guard off`
-> - 恢复：`sudo claude-guard on`
-> - 查看守护日志：`tail -n 50 /var/log/claude-pf-guard.log`
+> 常用快捷管理命令：
+> - Claude 兜底暂停/恢复：`sudo claude-guard off` / `sudo claude-guard on`（日志：`/var/log/claude-pf-guard.log`）
+> - Shadowrocket 自愈暂停/恢复/手动重连：`shadowrocket-watchdog off` / `on` / `reconnect`（日志：`~/Library/Logs/shadowrocket-watchdog.log`）
 
 在浏览器访问以下页面确认无泄漏：
 - `https://browserleaks.com/dns`：仅显示代理出口侧 Cloudflare DNS，无国内 ISP / 阿里 / 腾讯 DNS。
@@ -163,4 +171,11 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 5. **查看守护进程运行日志**：
    ```bash
    tail -n 50 /var/log/ensure-ipv6-route.log
+   tail -n 50 /var/log/claude-pf-guard.log
+   tail -n 50 ~/Library/Logs/shadowrocket-watchdog.log
    ```
+6. **为什么有时候国内打不开或全网僵死、关开 Shadowrocket 就恢复？**
+   - 当 Mac mini 私有 Wi-Fi 地址轮换换 IP、MacBook Pro 切 Wi-Fi / 休眠唤醒、或光猫凌晨重拨后，Shadowrocket 的 `MacPacketTunnel` 不会自动重启，内部 `direct-dns-server` socket 容易僵死并静默回退到海外 `fallback-dns-server`，导致国内站拿到海外 CDN IP 而超时；严重时代理连接一并僵死。
+   - 本套件已通过 `com.local.shadowrocket-watchdog` 自动处理上述场景；同时建议将 Mac mini 家庭 Wi-Fi 的**「私有无线局域网地址」设为关闭或固定**（或直接插有线网口 `en0`），从源头减少局域网 IP 跳变。
+7. **macOS 系统升级后 `pf` 规则失效怎么办？**
+   - macOS 升级会重置 `/etc/pf.conf`。新版 `claude-pf-guard.sh` 与 `ensure-ipv6-route.sh` 已内置原子锁自检与自动修复机制，重启后会自动补回双锚点并重载 `/etc/pf.conf`，无需手动重装。

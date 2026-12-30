@@ -11,8 +11,12 @@ set -euo pipefail
 
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin"
 
+PF_CONF="/etc/pf.conf"
+PF_LOCK_DIR="/var/run/com.local.pf-conf.lock"
 PF_ANCHOR="com.local.claude-guard"
 PF_ANCHOR_FILE="/etc/pf.anchors/${PF_ANCHOR}"
+IPV6_ANCHOR="com.local.ipv6-guard"
+IPV6_ANCHOR_FILE="/etc/pf.anchors/${IPV6_ANCHOR}"
 PF_TABLE_NAME="claude_blocked"
 PF_TABLE_FILE="/etc/pf.anchors/${PF_ANCHOR}.table"
 PF_DYNAMIC_CACHE="/etc/pf.anchors/${PF_ANCHOR}.dynamic"
@@ -322,6 +326,123 @@ write_table_file() {
   /bin/chmod 0644 "$PF_TABLE_FILE" 2>/dev/null || true
 }
 
+acquire_pf_conf_lock() {
+  local attempts=0
+  while ! /bin/mkdir "$PF_LOCK_DIR" 2>/dev/null; do
+    if [[ -d "$PF_LOCK_DIR" ]]; then
+      local now mtime
+      now="$(/bin/date '+%s')"
+      mtime="$(/usr/bin/stat -f '%m' "$PF_LOCK_DIR" 2>/dev/null || echo "$now")"
+      if (( now - mtime > 60 )); then
+        /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
+        continue
+      fi
+    fi
+    attempts=$(( attempts + 1 ))
+    if (( attempts >= 50 )); then
+      return 1
+    fi
+    /bin/sleep 0.1
+  done
+  return 0
+}
+
+release_pf_conf_lock() {
+  /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
+}
+
+# Self-heal /etc/pf.conf if a macOS software update resets it to Apple defaults,
+# ensuring com.local.claude-guard is always attached (and ordered BEFORE
+# com.local.ipv6-guard) in both /etc/pf.conf and the live kernel pf ruleset.
+ensure_pf_conf_anchors() {
+  local conf_ok=0
+  local kernel_ok=0
+
+  if /usr/bin/grep -q "anchor \"${PF_ANCHOR}\"" "$PF_CONF" 2>/dev/null \
+    && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
+    conf_ok=1
+  fi
+  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    kernel_ok=1
+  fi
+
+  if [[ "$conf_ok" -eq 1 && "$kernel_ok" -eq 1 ]]; then
+    return 0
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: would repair/reload $PF_CONF so kernel attaches anchor $PF_ANCHOR (conf_ok=$conf_ok kernel_ok=$kernel_ok)"
+    return 0
+  fi
+
+  if ! acquire_pf_conf_lock; then
+    log "WARN: timed out waiting for $PF_LOCK_DIR; skipping $PF_CONF repair"
+    return 1
+  fi
+
+  # Re-check under lock in case sibling daemon just repaired it
+  conf_ok=0
+  kernel_ok=0
+  if /usr/bin/grep -q "anchor \"${PF_ANCHOR}\"" "$PF_CONF" 2>/dev/null \
+    && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
+    conf_ok=1
+  fi
+  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    kernel_ok=1
+  fi
+
+  if [[ "$conf_ok" -eq 0 ]]; then
+    local include_ipv6=0
+    if [[ -f "$IPV6_ANCHOR_FILE" || -x /usr/local/libexec/ensure-ipv6-route.sh ]]; then
+      include_ipv6=1
+      if [[ ! -f "$IPV6_ANCHOR_FILE" ]]; then
+        : > "$IPV6_ANCHOR_FILE"
+        /usr/sbin/chown root:wheel "$IPV6_ANCHOR_FILE" 2>/dev/null || true
+        /bin/chmod 0644 "$IPV6_ANCHOR_FILE" 2>/dev/null || true
+      fi
+    fi
+
+    local tmp_pf="${PF_CONF}.tmp.$$"
+    /usr/bin/grep -v -E "(# Local Claude/Anthropic direct-egress guard|# Local IPv6 leak guard|${PF_ANCHOR}|${IPV6_ANCHOR})" "$PF_CONF" \
+      | /usr/bin/awk '{ lines[NR] = $0 } END { n = NR; while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print lines[i] }' > "$tmp_pf"
+
+    cat >> "$tmp_pf" <<EOF
+
+# Local Claude/Anthropic direct-egress guard (always block non-tunnel traffic to Claude/Anthropic)
+anchor "${PF_ANCHOR}"
+load anchor "${PF_ANCHOR}" from "${PF_ANCHOR_FILE}"
+EOF
+    if [[ "$include_ipv6" -eq 1 ]]; then
+      cat >> "$tmp_pf" <<EOF
+
+# Local IPv6 leak guard (allow root/Tailscale only on physical en* when VPN active)
+anchor "${IPV6_ANCHOR}"
+load anchor "${IPV6_ANCHOR}" from "${IPV6_ANCHOR_FILE}"
+EOF
+    fi
+
+    if /sbin/pfctl -nvf "$tmp_pf" >/dev/null 2>&1; then
+      /bin/cp -p "$PF_CONF" "${PF_CONF}.bak.$(/bin/date '+%Y%m%d%H%M%S')" 2>/dev/null || true
+      /bin/mv -f "$tmp_pf" "$PF_CONF"
+      /usr/sbin/chown root:wheel "$PF_CONF" 2>/dev/null || true
+      /bin/chmod 0644 "$PF_CONF" 2>/dev/null || true
+      /sbin/pfctl -f "$PF_CONF" >/dev/null 2>&1 || true
+      log "Self-healed $PF_CONF (re-attached $PF_ANCHOR after system update/reset)"
+    else
+      /bin/rm -f "$tmp_pf"
+      log "ERROR: self-healed $PF_CONF failed pfctl syntax validation; keeping existing file"
+      release_pf_conf_lock
+      return 1
+    fi
+  elif [[ "$kernel_ok" -eq 0 ]]; then
+    /sbin/pfctl -f "$PF_CONF" >/dev/null 2>&1 || true
+    log "Reloaded $PF_CONF to attach missing kernel anchor $PF_ANCHOR"
+  fi
+
+  release_pf_conf_lock
+  return 0
+}
+
 ensure_pf_enabled() {
   if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled'; then
     return 0
@@ -394,7 +515,9 @@ do_sync() {
     log "DRY-RUN: pf anchor $PF_ANCHOR already loaded and up to date"
   fi
 
-  # 3. Always ensure pf is enabled (critical at boot before VPN connects)
+  # 3. Ensure /etc/pf.conf still attaches our anchor (self-heal after macOS updates)
+  #    and ensure pf is enabled (critical at boot before VPN connects).
+  ensure_pf_conf_anchors
   ensure_pf_enabled
 
   # 4. Periodically refresh dynamic IPs via DoH and atomically replace table
@@ -439,6 +562,11 @@ do_status() {
   fi
   if [[ "$EUID" -eq 0 ]]; then
     echo "PF status   : $(/sbin/pfctl -s info 2>/dev/null | /usr/bin/grep '^Status:' || echo 'unknown')"
+    if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+      echo "Main anchor : ATTACHED in kernel (${PF_CONF})"
+    else
+      echo "Main anchor : DETACHED! Run 'sudo claude-guard sync' to repair ${PF_CONF}"
+    fi
     echo ""
     echo "--- Anchor rules & counters (${PF_ANCHOR}) ---"
     /sbin/pfctl -a "$PF_ANCHOR" -vs rules 2>/dev/null || echo "(empty)"
