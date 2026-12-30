@@ -51,6 +51,23 @@
 
 ---
 
+## 前置条件与 Claude 使用注意事项
+
+### 环境要求
+- **macOS**：Apple Silicon 与 Intel 均支持 **Clash Verge Rev**；Apple Silicon 额外支持 **Shadowrocket**（macOS 兼容运行 iOS App）。安装守护进程需要 `sudo` 权限，一键导入/同步脚本需要 `python3`（安装 Xcode Command Line Tools 或 Python 3 即可）。
+- **iOS**：iPhone / iPad 安装 **Shadowrocket**（通过 Mac 端生成的局域网二维码扫码导入）。
+
+### 能力边界与 Claude 防风控建议
+1. **防泄漏 ≠ 洗白脏节点**：本套件防的是 DNS / WebRTC / IPv6 泄漏以及断网、休眠唤醒、切网或代理重启时的意外直连暴露，无法改变代理节点本身的 IP 纯净度。仍需使用支持 Claude 地区的干净节点，并建议节点支持 UDP（Shadowrocket 下不支持 UDP 的节点对 STUN/TURN 会直接 `REJECT`）。
+2. **手动固定单个支持地区节点，避免自动测速频繁跨区**：多节点订阅下 Clash Verge Rev 会生成 `⚡ 自动选择`（`url-test`），Shadowrocket 的 `lazy_group.conf` 也带有自动测速组。使用 Claude 时强烈建议将 `PROXY`（或 AI 分组）**手动固定到单个稳定、干净、支持 Claude 的地区节点**（如美 / 日 / 新），不要长期挂在跨国自动测速组上，防止出口 IP 频繁跨国跳变或切到不支持地区（如香港）。
+3. **断开 VPN 后打不开 `claude.ai` / `api.anthropic.com` 是预期保护**：`com.local.claude-guard` 24/7 在内核态阻断所有物理网卡（`en*`）直连 Anthropic；断开 VPN 时连接会被立刻拒绝以防暴露真实 IP。如身处海外直连网络需临时放行，可运行 `sudo claude-guard off`，用完务必执行 `sudo claude-guard on` 恢复。
+4. **macOS 系统、浏览器与终端（Claude Code）配合设置**：
+   - **关闭 macOS iCloud 专用代理（Private Relay）**（系统设置 → Apple 账户 → iCloud → 专用代理），避免 Safari 流量与代理 DNS 劫持和出口冲突。
+   - **浏览器（Chrome / Arc / Edge / Brave / Firefox）**：关闭浏览器内置「安全 DNS（自定义 DoH）」，让 DNS 统一交由代理客户端的 Split-DoH 处理；如需进一步隐藏局域网/Host 候选地址，可将 WebRTC 隐私策略设为 `disable_non_proxied_udp`。
+   - **终端 / Claude Code**：在 TUN 模式下无需再手动设置 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量；如果 `~/.zshrc` 等 shell 配置中残留旧代理变量或 `NO_PROXY`（尤其误含 `anthropic.com` / `claude.ai`），建议清理以免绕过或冲突。
+
+---
+
 ## 目录结构
 
 ```text
@@ -144,7 +161,8 @@ sudo bash install.sh
    - 分流配置下载后，在 **配置** 页点击 `lazy_group.conf` → **「使用配置」**；
    - 确认安装每个 `.sgmodule` 并保证模块开关处于开启状态；
    - 回到终端按回车，脚本会自动将全局路由切为 **「配置」** 并重连 Shadowrocket VPN 使其生效。
-   > 若手动修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`。
+   > - **搭配自用分流配置（`--modules-only`）前提**：确保自用配置中存在名为 `PROXY` 的策略组（防泄漏模块内的 STUN/TURN 规则直接指向 `PROXY`），且不要将 `100.64.0.0/10` 写入 `tun-excluded-routes`。
+   > - 若手动修改或更新本地 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`。
 
 #### 2B. 方案 B：使用 Clash Verge Rev（Mihomo 内核，全自动配置）
 
@@ -207,9 +225,27 @@ sudo ./scripts/verify.sh
 - `https://browserleaks.com/webrtc`：`Public IP` 仅显示代理出口 IP，无电信 IPv4 与 IPv6（`240e:...`）。
 - `https://ipleak.net`：主 IP 为代理出口，IPv6 未泄漏，DNS 与 WebRTC 均无国内地址。
 
-> 浏览器侧建议：关闭浏览器内置自定义国内 DoH；如需进一步隐藏局域网/Host 候选地址，可将 WebRTC 隐私策略设为 `disable_non_proxied_udp`。
+> 浏览器与终端配套建议（关闭 iCloud 专用代理、浏览器自定义 DoH、清理冗余代理环境变量等）详见上方「前置条件与 Claude 使用注意事项」。
 
-### 4. 卸载与恢复（macOS）
+### 4. 更新与升级（macOS）
+
+拉取仓库新版本后按以下两步无痛升级（自动保留本地 `.env` 并为修改的客户端配置生成 `.bak` 备份）：
+
+```bash
+git pull origin main
+
+# 1. 更新系统守护脚本与 pf 锚点（若 ./scripts/verify.sh 显示已装脚本与仓库一致，可跳过）
+sudo bash install.sh
+
+# 2. 按所用客户端二选一更新配置：
+# Shadowrocket（若为旧版模块升级，在界面删除重复旧模块并开关一次以刷新 rule.db）
+./scripts/import-shadowrocket.sh --modules-only
+
+# Clash Verge Rev（自动备份并同步 Script.js / config.yaml / verge.yaml）
+./scripts/install-clash-verge.sh
+```
+
+### 5. 卸载与恢复（macOS）
 
 ```bash
 sudo bash uninstall.sh
@@ -295,6 +331,7 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 
 ### iOS 额外注意事项
 - 建议关闭 **设置 → Apple 账户 → iCloud → 专用代理（Private Relay）**，避免与 Shadowrocket DNS 和出口冲突。
+- 若使用 `--ios --modules-only` 搭配自用分流配置，请确保配置中存在名为 `PROXY` 的策略组（防泄漏模块的 STUN/TURN 规则指向 `PROXY`）。
 - 在 Safari 打开 `browserleaks.com/dns`、`browserleaks.com/webrtc`、`ipleak.net` 验证。
 
 ---
