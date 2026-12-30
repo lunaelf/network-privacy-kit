@@ -2,6 +2,23 @@
 
 多端（macOS / iOS）网络防泄漏与 **Shadowrocket + Tailscale + 原生 IPv6** 双栈共存配置套件，包含系统守护脚本、Shadowrocket 模块与完整操作文档。
 
+## 快速开始（AI 助手引导配置）
+
+支持直接使用 **Codex**、**Claude Code** 或 **Antigravity** 交互式完成环境体检、配置、模块渲染与验收。打开任意一款工具，直接粘贴以下提示词即可（无需提前手动 `git clone`）：
+
+```text
+请帮我按 https://github.com/lunaelf/network-privacy-kit 完成本机网络防泄漏配置（如当前不在该仓库目录，请先 clone 到本地并进入目录）。
+
+请按以下节奏执行：
+1. 先阅读 README.md，对本机做只读环境体检（macOS、Tailscale 是否为官网 Standalone 版 UID 0、Shadowrocket 状态、当前网卡与 IPv6），并汇报结果。
+2. 改动系统前，先向我确认需求（是否用 Tailscale、是否需要生成 iOS 模块、有无需要绕过 TUN 的服务器 IP）；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./render-modules.sh`。
+3. 执行任何 `sudo` 命令（如 `install.sh`、配置 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认；若检测到 App Store 版 Tailscale，先暂停并提醒我更换官网版。
+4. 到需要我在 Shadowrocket / iPhone 中手动导入模块、启用并重连时，请标明 `.sgmodule` 文件路径与操作步骤，暂停等我完成。
+5. 我确认重连后，自动运行 README.md 中的全部终端验收命令并汇总结果，最后给出浏览器防泄漏检测链接；全程遵循 README 中的避坑说明，不要提交 `.env` 或渲染生成的 `.sgmodule`。
+```
+
+---
+
 ## 核心设计目标
 
 1. **严格防 DNS 泄漏（纯 DoH 多 IP 冗余）**：默认/海外域名经代理走双节点 Cloudflare DoH（`1.1.1.1#proxy` / `1.0.0.1#proxy`，备用 Google `8.8.8.8#proxy` / `8.8.4.4#proxy`），直连规则与节点解析走国内 4-IP 双厂商加密 DoH（`223.5.5.5` / `1.12.12.12` / `223.6.6.6` / `120.53.53.53`），全量劫持明文 UDP 53（`hijack-dns = *:53`），关闭系统明文 DNS 回退与直连失败静默切代理（`dns-direct-system = false`、`dns-direct-fallback-proxy = false`）。
