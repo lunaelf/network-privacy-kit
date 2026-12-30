@@ -13,7 +13,7 @@
 1. 先阅读 README.md，对本机做只读环境体检（macOS、Tailscale 是否为官网 Standalone 版 UID 0、Shadowrocket 状态、当前网卡与 IPv6），并汇报结果。
 2. 改动系统前，先向我确认需求（是否用 Tailscale、是否需要生成 iOS 模块、有无需要绕过 TUN 的服务器 IP）；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./render-modules.sh`。
 3. 执行任何 `sudo` 命令（如 `install.sh`、配置 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认；若检测到 App Store 版 Tailscale，先暂停并提醒我更换官网版。
-4. 到需要我在 Shadowrocket / iPhone 中手动导入模块、启用并重连时，请标明 `.sgmodule` 文件路径与操作步骤，暂停等我完成。
+4. 配置 Shadowrocket 时，运行 `./import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`）与独立 `.sgmodule` 模块；若需配置 iPhone 则运行 `./import-shadowrocket.sh --ios` 生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
 5. 我确认重连后，自动运行 README.md 中的全部终端验收命令并汇总结果，最后给出浏览器防泄漏检测链接；全程遵循 README 中的避坑说明，不要提交 `.env` 或渲染生成的 `.sgmodule`。
 ```
 
@@ -53,6 +53,7 @@
 | `uninstall.sh` | 一键卸载脚本（停止所有守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点与 watchdog 状态） |
 | `.env.example` | 个人配置模板（复制为 `.env` 并填写个人 Tailnet 主机映射与 TUN 绕过服务器 IP，`.env` 已被 `.gitignore` 忽略） |
 | `render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 文件的脚本 |
+| `import-shadowrocket.sh` | Shadowrocket 一键分层导入脚本（依次拉起导入上游订阅分流配置 `lazy_group.conf` 与独立 `.sgmodule` 模块，并自动切换「配置」路由；`--ios` 支持局域网终端二维码扫码导入，支持 `--modules-only` / `--routing-url` / `--remote` / `--no-tailscale`） |
 | `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块（无敏感信息，可直接导入） |
 | `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
 | `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
@@ -98,18 +99,33 @@ sudo mkdir -p /etc/resolver
 printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
 ```
 
-### 4. 配置 Shadowrocket Module
+### 4. 一键导入 Shadowrocket 分流规则与 Module
 
-1. 打开 Shadowrocket → **配置 → 模块**，导入或粘贴 `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule`。
-2. （可选）如需让特定服务器 IP 绕过 Shadowrocket TUN 直连（用于 SSH/Ansible 等），先配置 `.env` 并生成模块：
+保持 **「上游订阅分流配置（自动更新） + 独立防泄漏 Module」** 的分层结构：
+- 默认分流订阅：`https://johnshall.github.io/Shadowrocket-ADBlock-Rules-Forever/lazy_group.conf`（基于 `SynlenceRule`，含 AI、流媒体、社媒、游戏、苹果/谷歌/微软、国内直连、`GEOIP,CN,DIRECT`、`FINAL,PROXY` 与港/台/日/新/韩/美自动测速组，Shadowrocket 可持续自动更新）。
+- 独立模块：`DNS-WebRTC-Protection-macOS.sgmodule`（以及 `.env` 配置了 `TUN_BYPASS_IPS` 时的 `TUN-Bypass-Servers-macOS.sgmodule`）。
+
+1. （可选）如需让特定服务器 IP 绕过 Shadowrocket TUN 直连（用于 SSH/Ansible 等），或为 iPhone 配置静态 Tailnet 映射，先创建 `.env`：
    ```bash
    cp .env.example .env
    # 编辑 .env 填入你的 TUN_BYPASS_IPS 和 IOS_TAILSCALE_HOSTS
-   ./render-modules.sh
    ```
-   然后导入生成的 `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule`。
-3. 启用对应模块（若直接修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`）。
-4. 断开并重新连接一次 Shadowrocket。
+2. 运行一键导入脚本（若存在 `.env` 会自动先执行 `./render-modules.sh`）：
+   ```bash
+   # 默认：依次导入订阅分流配置 lazy_group.conf + 独立 .sgmodule 模块
+   ./import-shadowrocket.sh
+
+   # 如果你已经订阅了分流配置，只想导入/更新独立 .sgmodule 模块：
+   ./import-shadowrocket.sh --modules-only
+
+   # 可选：自定义其他分流订阅 URL，或让 DNS-WebRTC-Protection-macOS.sgmodule 从 GitHub Raw 订阅自动更新
+   ./import-shadowrocket.sh --routing-url "https://example.com/custom.conf" --remote
+   ```
+3. 按终端提示在弹出的 Shadowrocket 窗口依次点击确认：
+   - 分流配置下载后，在 **配置** 页点击 `lazy_group.conf` → **「使用配置」**；
+   - 确认安装每个 `.sgmodule` 并保证模块开关处于开启状态；
+   - 回到终端按回车，脚本会自动将全局路由切为 **「配置」** 并重连 Shadowrocket VPN 使其生效。
+   > 若手动修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`。
 
 ### 5. 终端与浏览器验收
 
@@ -171,11 +187,24 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 ### 模式一：日常常驻 Shadowrocket，同时随时访问家里 Mac（推荐）
 1. 在 Tailscale 控制台 `Settings → Keys` 生成 Auth Key（可勾选 Reusable，有效期 90 天）。
 2. 在 iPhone 打开 **Shadowrocket → 设置 → Tailscale**，填入 Auth Key 并开启。
-3. 在电脑端配置 `.env` 中的 `IOS_TAILSCALE_HOSTS` 并运行 `./render-modules.sh` 生成 `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule`，再在 **Shadowrocket → 配置 → 模块** 导入并启用，重连一次。
+3. 确保 iPhone 与 Mac 在同一 Wi-Fi 下，在 Mac 端配置 `.env` 中的 `IOS_TAILSCALE_HOSTS`（可选）并运行：
+   ```bash
+   # 终端依次展示二维码：① 订阅分流规则 lazy_group.conf → ② 局域网导入 DNS-WebRTC-Protection-iOS.sgmodule
+   ./import-shadowrocket.sh --ios
+
+   # 若 iPhone 已有分流配置，只想扫入防泄漏 .sgmodule 模块：
+   ./import-shadowrocket.sh --ios --modules-only
+   ```
+4. 打开 iPhone **Shadowrocket → 首页左上角扫一扫**，按终端提示依次扫码导入并启用：
+   - 第 1 个码下载分流订阅 `lazy_group.conf` 并点 **「使用配置」**，确保「全局路由」为 **「配置」**；
+   - 第 2 个码通过局域网临时 HTTP 导入 `DNS-WebRTC-Protection-iOS.sgmodule`（个人 Tailnet 主机映射不经过公网），确认模块开关打开后重连一次。
    - 该模块使用 Shadowrocket 内置 `TAILSCALE` 出口转发 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与 `*.ts.net`，并通过 `[Host]` 静态映射你的 Tailnet 设备 IP（0ms 解析、零 DNS 泄漏）。
 
 ### 模式二：极少在手机上连家里 Mac
-- 平时只开 Shadowrocket，导入上述 iOS 模块并**删除 `[Rule]` 中的 3 行 `TAILSCALE` 规则**。
+- 在 Mac 端运行以下命令（自动剥离 iOS 模块中 3 行内置 `TAILSCALE` 规则）并扫码导入：
+  ```bash
+  ./import-shadowrocket.sh --ios --no-tailscale
+  ```
 - 偶尔需要连家里 Mac 时，临时切换开启官方 Tailscale App（蜂窝 5G 下原生 IPv6 直连体验最佳），用完再切回 Shadowrocket。
 
 ### iOS 额外注意事项
