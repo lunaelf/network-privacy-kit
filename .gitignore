@@ -14,3 +14,10 @@
 # Logs & local backups
 *.log
 *.bak
+
+# Local secrets & rendered Shadowrocket modules containing personal hosts/IPs
+.env
+.env.*
+!.env.example
+shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule
+shadowrocket/TUN-Bypass-Servers-macOS.sgmodule

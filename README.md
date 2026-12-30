@@ -34,15 +34,17 @@
 | `com.local.shadowrocket-watchdog.plist` | 用户态 `LaunchAgent` 模板（安装到 `~/Library/LaunchAgents/`，`StartInterval=60s` + `WatchPaths`） |
 | `install.sh` | 一键安装脚本（配置 `/etc/pf.conf` 双锚点、去 quarantine 属性、注册并启动两个 `LaunchDaemon` 与用户态 `shadowrocket-watchdog` `LaunchAgent`、安装 `claude-guard` / `shadowrocket-watchdog` 命令） |
 | `uninstall.sh` | 一键卸载脚本（停止所有守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点与 watchdog 状态） |
-| `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块 |
-| `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule` | macOS 版 Shadowrocket 服务器直连模块（通过 `tun-excluded-routes` 绕过 `utun*`，可与防泄漏模块同时启用） |
-| `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule` | iOS 版 Shadowrocket 防泄漏模块（含内置 `TAILSCALE` 出口与静态 `[Host]` 映射） |
+| `.env.example` | 个人配置模板（复制为 `.env` 并填写个人 Tailnet 主机映射与 TUN 绕过服务器 IP，`.env` 已被 `.gitignore` 忽略） |
+| `render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 文件的脚本 |
+| `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块（无敏感信息，可直接导入） |
+| `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
+| `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
 
 ---
 
 ## 一、路由器与家庭网络拓扑
 
-当前家庭拓扑为：**中国电信光猫（`192.168.1.1`）→ 华硕路由器（`192.168.50.1`）→ 内网设备**。
+典型家庭拓扑示例：**光猫（`192.168.1.1`）→ 路由器（如华硕 `192.168.50.1`）→ 内网设备**。
 
 - **光猫路由模式下**：华硕路由器 **IPv6 连接类型需设为 `Passthrough`（穿透模式）**，由光猫直接向局域网设备下发最新 `/64` 前缀（避免二级路由 DHCPv6-PD 前缀过期僵死或回程路由不通）。
 - **进阶优化（推荐长期方案）**：将**光猫改为桥接（Bridge）**，由华硕路由器直接 **PPPoE 拨号**（IPv6 选 `Native` + `DHCP-PD` + `Stateless`）。可同时消除双层 NAT（电信公网 IPv4 直接落到华硕 WAN）与 IPv6 二级转发问题，外网连回家里的 Tailscale IPv4 P2P 成功率会更高。
@@ -82,8 +84,15 @@ printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
 ### 4. 配置 Shadowrocket Module
 
 1. 打开 Shadowrocket → **配置 → 模块**，导入或粘贴 `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule`。
-2. 启用该模块（若直接修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`）。
-3. 断开并重新连接一次 Shadowrocket。
+2. （可选）如需让特定服务器 IP 绕过 Shadowrocket TUN 直连（用于 SSH/Ansible 等），先配置 `.env` 并生成模块：
+   ```bash
+   cp .env.example .env
+   # 编辑 .env 填入你的 TUN_BYPASS_IPS 和 IOS_TAILSCALE_HOSTS
+   ./render-modules.sh
+   ```
+   然后导入生成的 `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule`。
+3. 启用对应模块（若直接修改磁盘上的 `.sgmodule` 文件，必须在 Shadowrocket 界面中将模块**关闭再重新打开**才会重新编译 `rule.db`）。
+4. 断开并重新连接一次 Shadowrocket。
 
 ### 5. 终端与浏览器验收
 
@@ -93,7 +102,7 @@ printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
 # 1. Tailscale 100.64/10 路由应独占 utun*（Flags 为 UCS，不指向 en*）
 netstat -rn -f inet | grep '^100\.'
 
-# 2. MagicDNS 秒解析并直连对端 Mac
+# 2. MagicDNS 秒解析并直连对端 Mac（替换为你的 Tailnet 主机名）
 ping -c 1 -W 1000 your-mac.tailxxxxxx.ts.net | head -n 2
 
 # 3. 外部明文 UDP 53 均应被劫持返回 198.18.0.x
@@ -145,8 +154,8 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 ### 模式一：日常常驻 Shadowrocket，同时随时访问家里 Mac（推荐）
 1. 在 Tailscale 控制台 `Settings → Keys` 生成 Auth Key（可勾选 Reusable，有效期 90 天）。
 2. 在 iPhone 打开 **Shadowrocket → 设置 → Tailscale**，填入 Auth Key 并开启。
-3. 在 **Shadowrocket → 配置 → 模块** 导入 `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule` 并启用，重连一次。
-   - 该模块使用 Shadowrocket 内置 `TAILSCALE` 出口转发 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与 `*.ts.net`，并通过 `[Host]` 静态映射两台 Mac 的 Tailscale IP（0ms 解析、零 DNS 泄漏）。
+3. 在电脑端配置 `.env` 中的 `IOS_TAILSCALE_HOSTS` 并运行 `./render-modules.sh` 生成 `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule`，再在 **Shadowrocket → 配置 → 模块** 导入并启用，重连一次。
+   - 该模块使用 Shadowrocket 内置 `TAILSCALE` 出口转发 `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与 `*.ts.net`，并通过 `[Host]` 静态映射你的 Tailnet 设备 IP（0ms 解析、零 DNS 泄漏）。
 
 ### 模式二：极少在手机上连家里 Mac
 - 平时只开 Shadowrocket，导入上述 iOS 模块并**删除 `[Rule]` 中的 3 行 `TAILSCALE` 规则**。
