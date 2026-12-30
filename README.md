@@ -11,9 +11,9 @@
 
 请按以下节奏执行：
 1. 先阅读 README.md，对本机做只读环境体检（macOS、Tailscale 是否为官网 Standalone 版 UID 0、Shadowrocket 状态、当前网卡与 IPv6），并汇报结果。
-2. 改动系统前，先向我确认需求（是否用 Tailscale、是否需要生成 iOS 模块、有无需要绕过 TUN 的服务器 IP）；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./render-modules.sh`。
+2. 改动系统前，先向我确认需求（是否用 Tailscale、是否需要生成 iOS 模块、有无需要绕过 TUN 的服务器 IP）；如使用 Tailscale，可自动从 `tailscale status` 提取设备列表帮我填写 `.env` 并运行 `./scripts/render-modules.sh`。
 3. 执行任何 `sudo` 命令（如 `install.sh`、配置 `/etc/resolver/ts.net`）前，先说明改动范围并等我确认；若检测到 App Store 版 Tailscale，先暂停并提醒我更换官网版。
-4. 配置 Shadowrocket 时，运行 `./import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`）与独立 `.sgmodule` 模块；若需配置 iPhone 则运行 `./import-shadowrocket.sh --ios` 生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
+4. 配置 Shadowrocket 时，运行 `./scripts/import-shadowrocket.sh` 依次拉起导入订阅分流规则（默认 `lazy_group.conf`；若我已有自用分流配置则加 `--modules-only`）与独立 `.sgmodule` 模块；若需配置 iPhone 则运行 `./scripts/import-shadowrocket.sh --ios` 生成终端二维码，等我在 Shadowrocket 中确认启用并重连。
 5. 我确认重连后，自动运行 README.md 中的全部终端验收命令并汇总结果，最后给出浏览器防泄漏检测链接；全程遵循 README 中的避坑说明，不要提交 `.env` 或渲染生成的 `.sgmodule`。
 ```
 
@@ -41,22 +41,45 @@
 
 ## 目录结构
 
+```text
+.
+├── install.sh                                          # 一键安装 macOS 守护进程与 pf 锚点
+├── uninstall.sh                                        # 一键卸载并清理路由/pf 锚点
+├── .env.example                                        # 个人配置模板（复制为 .env）
+├── macos/
+│   ├── libexec/                                        # 安装到 /usr/local/libexec/ 的守护脚本
+│   │   ├── claude-pf-guard.sh                          # 24/7 Claude/Anthropic 防直连 pf 守护
+│   │   ├── ensure-ipv6-route.sh                        # 2000::/3 路由与 IPv6 pf 隔离守护
+│   │   └── shadowrocket-watchdog.sh                    # Shadowrocket MacPacketTunnel 自愈守护
+│   └── launchd/                                        # LaunchDaemon / LaunchAgent plist 配置
+│       ├── com.local.claude-guard.plist
+│       ├── com.local.ensure-ipv6-route.plist
+│       └── com.local.shadowrocket-watchdog.plist
+├── scripts/                                            # 模块渲染与 Shadowrocket 导入工具
+│   ├── render-modules.sh                               # 根据 .env 渲染个人 .sgmodule
+│   └── import-shadowrocket.sh                          # macOS / iOS 一键导入分流配置与模块
+└── shadowrocket/                                       # Shadowrocket 防泄漏模块与模板
+    ├── DNS-WebRTC-Protection-macOS.sgmodule            # macOS 防泄漏模块（无敏感信息）
+    ├── TUN-Bypass-Servers-macOS.sgmodule.template      # macOS 服务器直连绕过 TUN 模块模板
+    └── DNS-WebRTC-Protection-iOS.sgmodule.template     # iOS 防泄漏模块模板（含内置 TAILSCALE）
+```
+
 | 文件 | 说明 |
 | :--- | :--- |
-| `claude-pf-guard.sh` | 24/7 常驻 `pf` 锚点 `com.local.claude-guard` 管理脚本（阻断非隧道直连 Claude/Anthropic，支持 `status`/`test`/`on`/`off`/`sync`） |
-| `com.local.claude-guard.plist` | `claude-pf-guard.sh` 的 macOS `LaunchDaemon`（开机即启用 `pf`、每 6 小时 DoH 增量刷新） |
-| `ensure-ipv6-route.sh` | 动态维护 `2000::/3` 路由与 `pf` 锚点 `com.local.ipv6-guard` 的核心脚本（支持 `--dry-run` 与 `/etc/pf.conf` 自愈） |
-| `com.local.ensure-ipv6-route.plist` | macOS `LaunchDaemon` 配置（`StartInterval=60s` + `WatchPaths` 事件即时触发） |
-| `shadowrocket-watchdog.sh` | Shadowrocket `MacPacketTunnel` 僵死自动自愈脚本（底层 IP 变更重建 + 双 URL 2-strike 健康巡检 + 指数退避，支持 `status`/`check`/`reconnect`/`on`/`off`/`--dry-run`） |
-| `com.local.shadowrocket-watchdog.plist` | 用户态 `LaunchAgent` 模板（安装到 `~/Library/LaunchAgents/`，`StartInterval=60s` + `WatchPaths`） |
 | `install.sh` | 一键安装脚本（配置 `/etc/pf.conf` 双锚点、去 quarantine 属性、注册并启动两个 `LaunchDaemon` 与用户态 `shadowrocket-watchdog` `LaunchAgent`、安装 `claude-guard` / `shadowrocket-watchdog` 命令） |
 | `uninstall.sh` | 一键卸载脚本（停止所有守护进程、删除 `2000::/3` 路由并清理 `/etc/pf.conf` 锚点与 watchdog 状态） |
 | `.env.example` | 个人配置模板（复制为 `.env` 并填写个人 Tailnet 主机映射与 TUN 绕过服务器 IP，`.env` 已被 `.gitignore` 忽略） |
-| `render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 文件的脚本 |
-| `import-shadowrocket.sh` | Shadowrocket 一键分层导入脚本（依次拉起导入上游订阅分流配置 `lazy_group.conf` 与独立 `.sgmodule` 模块，并自动切换「配置」路由；`--ios` 支持局域网终端二维码扫码导入，支持 `--modules-only` / `--routing-url` / `--remote` / `--no-tailscale`） |
+| `macos/libexec/claude-pf-guard.sh` | 24/7 常驻 `pf` 锚点 `com.local.claude-guard` 管理脚本（阻断非隧道直连 Claude/Anthropic，支持 `status`/`test`/`on`/`off`/`sync`） |
+| `macos/libexec/ensure-ipv6-route.sh` | 动态维护 `2000::/3` 路由与 `pf` 锚点 `com.local.ipv6-guard` 的核心脚本（支持 `--dry-run` 与 `/etc/pf.conf` 自愈） |
+| `macos/libexec/shadowrocket-watchdog.sh` | Shadowrocket `MacPacketTunnel` 僵死自动自愈脚本（底层 IP 变更重建 + 双 URL 2-strike 健康巡检 + 指数退避，支持 `status`/`check`/`reconnect`/`on`/`off`/`--dry-run`） |
+| `macos/launchd/com.local.claude-guard.plist` | `claude-pf-guard.sh` 的 macOS `LaunchDaemon`（开机即启用 `pf`、每 6 小时 DoH 增量刷新） |
+| `macos/launchd/com.local.ensure-ipv6-route.plist` | `ensure-ipv6-route.sh` 的 macOS `LaunchDaemon`（`StartInterval=60s` + `WatchPaths` 事件即时触发） |
+| `macos/launchd/com.local.shadowrocket-watchdog.plist` | 用户态 `LaunchAgent` 模板（安装到 `~/Library/LaunchAgents/`，`StartInterval=60s` + `WatchPaths`） |
+| `scripts/render-modules.sh` | 根据 `.env` 渲染生成本地 Shadowrocket `.sgmodule` 文件的脚本 |
+| `scripts/import-shadowrocket.sh` | Shadowrocket 一键分层导入脚本（依次拉起导入上游订阅分流配置 `lazy_group.conf` 与独立 `.sgmodule` 模块，并自动切换「配置」路由；`--ios` 支持局域网终端二维码扫码导入，支持 `--modules-only` / `--routing-url` / `--remote` / `--no-tailscale`） |
 | `shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule` | macOS 版 Shadowrocket 防泄漏模块（无敏感信息，可直接导入） |
-| `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
-| `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
+| `shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template` | macOS 版 Shadowrocket 服务器直连模块模板（通过 `./scripts/render-modules.sh` 生成 `TUN-Bypass-Servers-macOS.sgmodule`） |
+| `shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template` | iOS 版 Shadowrocket 防泄漏模块模板（含内置 `TAILSCALE` 出口，通过 `./scripts/render-modules.sh` 注入个人 `[Host]` 映射生成 `DNS-WebRTC-Protection-iOS.sgmodule`） |
 
 ---
 
@@ -110,16 +133,16 @@ printf 'nameserver 100.100.100.100\n' | sudo tee /etc/resolver/ts.net
    cp .env.example .env
    # 编辑 .env 填入你的 TUN_BYPASS_IPS 和 IOS_TAILSCALE_HOSTS
    ```
-2. 运行一键导入脚本（若存在 `.env` 会自动先执行 `./render-modules.sh`）：
+2. 运行一键导入脚本（若存在 `.env` 会自动先执行 `./scripts/render-modules.sh`）：
    ```bash
    # 默认：依次导入订阅分流配置 lazy_group.conf + 独立 .sgmodule 模块
-   ./import-shadowrocket.sh
+   ./scripts/import-shadowrocket.sh
 
    # 如果你已经订阅了分流配置，只想导入/更新独立 .sgmodule 模块：
-   ./import-shadowrocket.sh --modules-only
+   ./scripts/import-shadowrocket.sh --modules-only
 
    # 可选：自定义其他分流订阅 URL，或让 DNS-WebRTC-Protection-macOS.sgmodule 从 GitHub Raw 订阅自动更新
-   ./import-shadowrocket.sh --routing-url "https://example.com/custom.conf" --remote
+   ./scripts/import-shadowrocket.sh --routing-url "https://example.com/custom.conf" --remote
    ```
 3. 按终端提示在弹出的 Shadowrocket 窗口依次点击确认：
    - 分流配置下载后，在 **配置** 页点击 `lazy_group.conf` → **「使用配置」**；
@@ -190,10 +213,10 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 3. 确保 iPhone 与 Mac 在同一 Wi-Fi 下，在 Mac 端配置 `.env` 中的 `IOS_TAILSCALE_HOSTS`（可选）并运行：
    ```bash
    # 终端依次展示二维码：① 订阅分流规则 lazy_group.conf → ② 局域网导入 DNS-WebRTC-Protection-iOS.sgmodule
-   ./import-shadowrocket.sh --ios
+   ./scripts/import-shadowrocket.sh --ios
 
    # 若 iPhone 已有分流配置，只想扫入防泄漏 .sgmodule 模块：
-   ./import-shadowrocket.sh --ios --modules-only
+   ./scripts/import-shadowrocket.sh --ios --modules-only
    ```
 4. 打开 iPhone **Shadowrocket → 首页左上角扫一扫**，按终端提示依次扫码导入并启用：
    - 第 1 个码下载分流订阅 `lazy_group.conf` 并点 **「使用配置」**，确保「全局路由」为 **「配置」**；
@@ -203,7 +226,7 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
 ### 模式二：极少在手机上连家里 Mac
 - 在 Mac 端运行以下命令（自动剥离 iOS 模块中 3 行内置 `TAILSCALE` 规则）并扫码导入：
   ```bash
-  ./import-shadowrocket.sh --ios --no-tailscale
+  ./scripts/import-shadowrocket.sh --ios --no-tailscale
   ```
 - 偶尔需要连家里 Mac 时，临时切换开启官方 Tailscale App（蜂窝 5G 下原生 IPv6 直连体验最佳），用完再切回 Shadowrocket。
 

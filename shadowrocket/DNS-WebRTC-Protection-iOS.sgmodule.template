@@ -35,7 +35,7 @@ stun-response-ipv6 =
 
 [Host]
 # Static mapping for Tailnet Macs: 0ms lookup, zero DNS leak, no MagicDNS dependency.
-# Generated from IOS_TAILSCALE_HOSTS in .env via ./render-modules.sh
+# Generated from IOS_TAILSCALE_HOSTS in .env via ./scripts/render-modules.sh
 {{IOS_TAILSCALE_HOST_LINES}}
 
 # Override base config's plaintext server:system for Apple/iCloud (both apex & subdomains) and keep Apple CDN on domestic encrypted DoH.

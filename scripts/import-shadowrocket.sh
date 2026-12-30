@@ -14,6 +14,7 @@ set -euo pipefail
 # so private .env values never leave your local network.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_RAW_BASE="https://raw.githubusercontent.com/lunaelf/network-privacy-kit/main/shadowrocket"
 DEFAULT_ROUTING_URL="https://johnshall.github.io/Shadowrocket-ADBlock-Rules-Forever/lazy_group.conf"
 
@@ -31,7 +32,7 @@ PORT_OVERRIDE=0
 
 usage() {
   cat <<'USAGE'
-Usage: ./import-shadowrocket.sh [OPTIONS]
+Usage: ./scripts/import-shadowrocket.sh [OPTIONS]
 
 Modes:
   --macos            Import routing config + standalone .sgmodule(s) on macOS (default)
@@ -56,12 +57,12 @@ Options:
   -h, --help         Show this help message
 
 Examples:
-  ./import-shadowrocket.sh                    # macOS: import lazy_group.conf + macOS .sgmodule(s)
-  ./import-shadowrocket.sh --modules-only     # macOS: keep existing .conf, only import .sgmodule(s)
-  ./import-shadowrocket.sh --remote           # macOS: import lazy_group.conf + GitHub raw DNS module
-  ./import-shadowrocket.sh --ios              # iPhone: QR codes for lazy_group.conf + iOS .sgmodule
-  ./import-shadowrocket.sh --ios --modules-only
-  ./import-shadowrocket.sh --ios --no-tailscale
+  ./scripts/import-shadowrocket.sh                    # macOS: import lazy_group.conf + macOS .sgmodule(s)
+  ./scripts/import-shadowrocket.sh --modules-only     # macOS: keep existing .conf, only import .sgmodule(s)
+  ./scripts/import-shadowrocket.sh --remote           # macOS: import lazy_group.conf + GitHub raw DNS module
+  ./scripts/import-shadowrocket.sh --ios              # iPhone: QR codes for lazy_group.conf + iOS .sgmodule
+  ./scripts/import-shadowrocket.sh --ios --modules-only
+  ./scripts/import-shadowrocket.sh --ios --no-tailscale
 USAGE
 }
 
@@ -147,8 +148,8 @@ if [[ -n "$ENV_FILE" ]]; then
     echo "ERROR: Specified env file not found: $ENV_FILE" >&2
     exit 1
   fi
-elif [[ -f "$SCRIPT_DIR/.env" ]]; then
-  ENV_FILE="$SCRIPT_DIR/.env"
+elif [[ -f "$ROOT_DIR/.env" ]]; then
+  ENV_FILE="$ROOT_DIR/.env"
 fi
 
 if [[ -n "$ENV_FILE" ]]; then
@@ -212,8 +213,8 @@ fi
 
 if [[ "$ROUTING_ONLY" -eq 0 ]]; then
   if [[ "$PLATFORM" == "macos" ]]; then
-    DNS_MOD="$SCRIPT_DIR/shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule"
-    BYPASS_MOD="$SCRIPT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule"
+    DNS_MOD="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-macOS.sgmodule"
+    BYPASS_MOD="$ROOT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule"
 
     if [[ "$USE_REMOTE" -eq 1 ]]; then
       ITEMS+=("module|remote|DNS & WebRTC Protection (macOS)|${REPO_RAW_BASE}/DNS-WebRTC-Protection-macOS.sgmodule|${REPO_RAW_BASE}/DNS-WebRTC-Protection-macOS.sgmodule")
@@ -229,8 +230,8 @@ if [[ "$ROUTING_ONLY" -eq 0 ]]; then
       ITEMS+=("module|local|TUN Bypass Servers (macOS)|TUN-Bypass-Servers-macOS.sgmodule|${BYPASS_MOD}")
     fi
   else
-    IOS_MOD="$SCRIPT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule"
-    IOS_MOD_TMPL="$SCRIPT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template"
+    IOS_MOD="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule"
+    IOS_MOD_TMPL="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template"
     if [[ -f "$IOS_MOD" ]]; then
       IOS_MOD_SRC="$IOS_MOD"
     else

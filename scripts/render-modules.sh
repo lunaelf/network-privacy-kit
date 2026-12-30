@@ -5,12 +5,13 @@ set -euo pipefail
 # Generated files are gitignored so personal Tailscale hostnames/IPs and server IPs never enter git.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENV_FILE="${1:-$SCRIPT_DIR/.env}"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ENV_FILE="${1:-$ROOT_DIR/.env}"
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "ERROR: Environment file not found: $ENV_FILE" >&2
   echo "Copy .env.example to .env and fill in your values first:" >&2
-  echo "  cp \"$SCRIPT_DIR/.env.example\" \"$SCRIPT_DIR/.env\"" >&2
+  echo "  cp \"$ROOT_DIR/.env.example\" \"$ROOT_DIR/.env\"" >&2
   exit 1
 fi
 
@@ -27,10 +28,10 @@ set -a
 source "$ENV_FILE"
 set +a
 
-IOS_TMPL="$SCRIPT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template"
-IOS_OUT="$SCRIPT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule"
-BYPASS_TMPL="$SCRIPT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template"
-BYPASS_OUT="$SCRIPT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule"
+IOS_TMPL="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule.template"
+IOS_OUT="$ROOT_DIR/shadowrocket/DNS-WebRTC-Protection-iOS.sgmodule"
+BYPASS_TMPL="$ROOT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule.template"
+BYPASS_OUT="$ROOT_DIR/shadowrocket/TUN-Bypass-Servers-macOS.sgmodule"
 
 # 1. Render iOS Shadowrocket module
 host_lines=""

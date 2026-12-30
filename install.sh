@@ -7,6 +7,8 @@ if [[ "$EUID" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MACOS_LIBEXEC_DIR="$SCRIPT_DIR/macos/libexec"
+MACOS_LAUNCHD_DIR="$SCRIPT_DIR/macos/launchd"
 
 IPV6_SCRIPT="/usr/local/libexec/ensure-ipv6-route.sh"
 IPV6_PLIST="/Library/LaunchDaemons/com.local.ensure-ipv6-route.plist"
@@ -27,11 +29,11 @@ IPV6_ANCHOR_FILE="/etc/pf.anchors/${IPV6_ANCHOR}"
 mkdir -p /etc/pf.anchors /usr/local/libexec /usr/local/bin /var/db
 
 # Install scripts & LaunchDaemon plists
-install -o root -g wheel -m 0755 "$SCRIPT_DIR/ensure-ipv6-route.sh" "$IPV6_SCRIPT"
-install -o root -g wheel -m 0644 "$SCRIPT_DIR/com.local.ensure-ipv6-route.plist" "$IPV6_PLIST"
-install -o root -g wheel -m 0755 "$SCRIPT_DIR/claude-pf-guard.sh" "$CLAUDE_SCRIPT"
-install -o root -g wheel -m 0644 "$SCRIPT_DIR/com.local.claude-guard.plist" "$CLAUDE_PLIST"
-install -o root -g wheel -m 0755 "$SCRIPT_DIR/shadowrocket-watchdog.sh" "$WATCHDOG_SCRIPT"
+install -o root -g wheel -m 0755 "$MACOS_LIBEXEC_DIR/ensure-ipv6-route.sh" "$IPV6_SCRIPT"
+install -o root -g wheel -m 0644 "$MACOS_LAUNCHD_DIR/com.local.ensure-ipv6-route.plist" "$IPV6_PLIST"
+install -o root -g wheel -m 0755 "$MACOS_LIBEXEC_DIR/claude-pf-guard.sh" "$CLAUDE_SCRIPT"
+install -o root -g wheel -m 0644 "$MACOS_LAUNCHD_DIR/com.local.claude-guard.plist" "$CLAUDE_PLIST"
+install -o root -g wheel -m 0755 "$MACOS_LIBEXEC_DIR/shadowrocket-watchdog.sh" "$WATCHDOG_SCRIPT"
 ln -sf "$CLAUDE_SCRIPT" "$CLAUDE_BIN"
 ln -sf "$WATCHDOG_SCRIPT" "$WATCHDOG_BIN"
 
@@ -130,7 +132,7 @@ if [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]]; then
     chown "${TARGET_USER}:${TARGET_GROUP}" "$USER_AGENTS_DIR" "$USER_LOGS_DIR"
 
     sed "s|__WATCHDOG_LOG_PATH__|${WATCHDOG_LOG}|g" \
-      "$SCRIPT_DIR/com.local.shadowrocket-watchdog.plist" > "$WATCHDOG_PLIST"
+      "$MACOS_LAUNCHD_DIR/com.local.shadowrocket-watchdog.plist" > "$WATCHDOG_PLIST"
     chown "${TARGET_USER}:${TARGET_GROUP}" "$WATCHDOG_PLIST"
     chmod 0644 "$WATCHDOG_PLIST"
     xattr -cr "$WATCHDOG_PLIST" 2>/dev/null || true
