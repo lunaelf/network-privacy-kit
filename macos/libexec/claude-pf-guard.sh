@@ -362,6 +362,10 @@ release_pf_conf_lock() {
   /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
 }
 
+is_pf_anchor_attached() {
+  /sbin/pfctl -s rules 2>/dev/null | /usr/bin/grep -Eq "^[[:space:]]*anchor \"${PF_ANCHOR}\"([[:space:]]|$)"
+}
+
 # Self-heal /etc/pf.conf if a macOS software update resets it to Apple defaults,
 # ensuring com.local.claude-guard is always attached (and ordered BEFORE
 # com.local.ipv6-guard) in both /etc/pf.conf and the live kernel pf ruleset.
@@ -373,7 +377,7 @@ ensure_pf_conf_anchors() {
     && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
     conf_ok=1
   fi
-  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+  if is_pf_anchor_attached; then
     kernel_ok=1
   fi
 
@@ -398,7 +402,7 @@ ensure_pf_conf_anchors() {
     && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
     conf_ok=1
   fi
-  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+  if is_pf_anchor_attached; then
     kernel_ok=1
   fi
 
@@ -573,7 +577,7 @@ do_status() {
   fi
   if [[ "$EUID" -eq 0 ]]; then
     echo "PF status   : $(/sbin/pfctl -s info 2>/dev/null | /usr/bin/grep '^Status:' || echo 'unknown')"
-    if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+    if is_pf_anchor_attached; then
       echo "Main anchor : ATTACHED in kernel (${PF_CONF})"
     else
       echo "Main anchor : DETACHED! Run 'sudo claude-guard sync' to repair ${PF_CONF}"

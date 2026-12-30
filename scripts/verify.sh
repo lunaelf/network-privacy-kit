@@ -346,7 +346,7 @@ else
   fi
 
   if [[ "$EUID" -eq 0 ]]; then
-    if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx 'com.local.claude-guard'; then
+    if /sbin/pfctl -s rules 2>/dev/null | /usr/bin/grep -Eq '^[[:space:]]*anchor "com\.local\.claude-guard"([[:space:]]|$)'; then
       table_cnt="$(/sbin/pfctl -a com.local.claude-guard -t claude_blocked -T show 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
       if (( table_cnt >= 6 )); then
         pass "pf anchor com.local.claude-guard attached (<claude_blocked>: ${table_cnt} entries)"
@@ -416,10 +416,11 @@ else
     if [[ "$PHYS_HAS_IPV6" -eq 1 ]]; then
       if [[ "$EUID" -eq 0 ]]; then
         nc_out="$("$TS_BIN" netcheck 2>/dev/null || true)"
-        if echo "$nc_out" | /usr/bin/grep -q 'IPv6: true'; then
-          pass "Root Tailscale netcheck reports IPv6: true"
+        ipv6_line="$(printf '%s\n' "$nc_out" | /usr/bin/awk '/IPv6:/ { sub(/^[[:space:]]*\*[[:space:]]*/, ""); print; exit }')"
+        if printf '%s\n' "$ipv6_line" | /usr/bin/grep -Eq 'IPv6:[[:space:]]*(yes|true)'; then
+          pass "Root Tailscale netcheck reports ${ipv6_line}"
         else
-          warn "Root Tailscale netcheck did not report IPv6: true (check router IPv6 or run 'sudo tailscale netcheck')"
+          warn "Root Tailscale netcheck did not report IPv6: yes (${ipv6_line:-no IPv6 line}; check router IPv6 or run 'sudo tailscale netcheck')"
         fi
       else
         skip "Root Tailscale IPv6 netcheck (run 'sudo ./scripts/verify.sh')"

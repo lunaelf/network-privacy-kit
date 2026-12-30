@@ -160,7 +160,7 @@ echo ""
 echo "=== PF Status ==="
 pfctl -s info 2>/dev/null | grep '^Status:' || true
 echo "Main anchors:"
-pfctl -s anchors 2>/dev/null | grep '^com\.local\.' || echo "(none)"
+pfctl -s rules 2>/dev/null | grep -E '^[[:space:]]*anchor "com\.local\.' || echo "(none)"
 echo ""
 echo "=== Active ${CLAUDE_ANCHOR} rules ==="
 pfctl -a "$CLAUDE_ANCHOR" -s rules 2>/dev/null | grep -E '^(block|pass out quick on lo0|pass out quick on utun7)' || pfctl -a "$CLAUDE_ANCHOR" -s rules 2>/dev/null || echo "(empty)"

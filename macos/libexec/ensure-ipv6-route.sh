@@ -180,6 +180,10 @@ release_pf_conf_lock() {
   /bin/rmdir "$PF_LOCK_DIR" 2>/dev/null || true
 }
 
+is_pf_anchor_attached() {
+  /sbin/pfctl -s rules 2>/dev/null | /usr/bin/grep -Eq "^[[:space:]]*anchor \"${PF_ANCHOR}\"([[:space:]]|$)"
+}
+
 # Self-heal /etc/pf.conf if a macOS software update resets it to Apple defaults,
 # keeping com.local.claude-guard BEFORE com.local.ipv6-guard when present.
 ensure_pf_conf_anchors() {
@@ -190,7 +194,7 @@ ensure_pf_conf_anchors() {
     && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
     conf_ok=1
   fi
-  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+  if is_pf_anchor_attached; then
     kernel_ok=1
   fi
 
@@ -214,7 +218,7 @@ ensure_pf_conf_anchors() {
     && /usr/bin/grep -q "load anchor \"${PF_ANCHOR}\" from \"${PF_ANCHOR_FILE}\"" "$PF_CONF" 2>/dev/null; then
     conf_ok=1
   fi
-  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+  if is_pf_anchor_attached; then
     kernel_ok=1
   fi
 
@@ -298,7 +302,7 @@ EOF
   fi
 
   local anchor_attached=0
-  if /sbin/pfctl -s anchors 2>/dev/null | /usr/bin/grep -qx "$PF_ANCHOR"; then
+  if is_pf_anchor_attached; then
     anchor_attached=1
   fi
 
