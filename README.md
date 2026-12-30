@@ -345,20 +345,18 @@ iOS 同一时间只能运行一个个人 VPN（无法同时开启官方 Tailscal
    - 关闭 Tailscale 全局 DNS 后，Shadowrocket PacketTunnel 内部发 DNS 请求绑定物理网卡 `en*`，无法触达 `utun*` 上的 `100.100.100.100`（实测超时）；Clash Verge 同样通过将 `+.ts.net` 加入 `fake-ip-filter` 与 `sniffer.skip-domain` 并由 macOS 原生 `/etc/resolver/ts.net` 定向到 `100.100.100.100`，实现零冲突解析。
 3. **为什么普通用户跑 `tailscale netcheck` 会看到 `IPv6: no` 和代理节点 IPv4？**
    - `tailscale netcheck` CLI 在普通用户态（UID 501）执行，与浏览器一样：IPv6 会被 `pf` 拦截，IPv4 会命中代理默认路由（Shadowrocket 或 Clash Verge TUN）；而真正负责 P2P 的后台系统扩展以 `root`（UID 0）运行并绑定 `en*`，可用 `sudo tailscale netcheck` 验证 IPv6、用 `tailscale status --json | grep -A 8 '"Addrs"'` 查看后台真实双栈 Endpoint。
-4. **`install.sh` 报错 `Bootstrap failed: 5: Input/output error` 怎么办？**
-   - 通常是因为传输文件带有 `com.apple.quarantine` 扩展属性或旧服务 `bootout` 未完全释放。新版 `install.sh` 已内置 `xattr -cr`、`bootout` 后 `sleep 1` 与 `launchctl enable`，重新运行 `sudo bash install.sh` 即可。
-5. **查看守护进程运行日志**：
+4. **查看守护进程运行日志**：
    ```bash
    tail -n 50 /var/log/ensure-ipv6-route.log
    tail -n 50 /var/log/claude-pf-guard.log
    tail -n 50 ~/Library/Logs/shadowrocket-watchdog.log
    ```
-6. **为什么有时候国内打不开或全网僵死、关开 Shadowrocket 就恢复？**
+5. **为什么有时候国内打不开或全网僵死、关开 Shadowrocket 就恢复？**
    - 当 Mac mini 私有 Wi-Fi 地址轮换换 IP、MacBook Pro 切 Wi-Fi / 休眠唤醒、或光猫凌晨重拨后，Shadowrocket 的 `MacPacketTunnel` 不会自动重启，内部 `direct-dns-server` socket 容易僵死并静默回退到海外 `fallback-dns-server`，导致国内站拿到海外 CDN IP 而超时；严重时代理连接一并僵死。
    - 本套件已通过 `com.local.shadowrocket-watchdog` 自动处理上述场景；同时建议将 Mac mini 家庭 Wi-Fi 的**「私有无线局域网地址」设为关闭或固定**（或直接插有线网口 `en0`），从源头减少局域网 IP 跳变。
-7. **macOS 系统升级后 `pf` 规则失效怎么办？**
+6. **macOS 系统升级后 `pf` 规则失效怎么办？**
    - macOS 升级会重置 `/etc/pf.conf`。新版 `claude-pf-guard.sh` 与 `ensure-ipv6-route.sh` 已内置原子锁自检与自动修复机制，重启后会自动补回双锚点并重载 `/etc/pf.conf`，无需手动重装。
-8. **使用 Clash Verge Rev 时的常见问题与回滚**：
+7. **使用 Clash Verge Rev 时的常见问题与回滚**：
    - **为什么 `netstat -rn -f inet6 | grep '^2000::/3'` 为空？**：Clash Verge 开启 `ipv6: false` 时使用 IPv4 Split-TUN（`1/8` / `128.0/1`），不会降级物理口 IPv6 默认路由，因此不需要额外 `2000::/3` 路由（未开 Tailscale 时无论哪个客户端都不会注入 `2000::/3`）；只需确认 `sudo pfctl -a com.local.ipv6-guard -s rules` 规则生效（无 Tailscale 为 2 条、有 Tailscale 为 4 条）且 `curl -6` 秒拒即可。
    - **为什么必须关闭 Clash Verge 的「覆写 DNS 设置」？**：若 `verge.yaml` 中开启了 `enable_dns_settings` 或订阅级 `profile_dns_settings.*.enabled`，GUI 会覆盖 `Script.js` 里的 Split-DoH 配置导致国内/海外 DNS 泄漏；`./scripts/install-clash-verge.sh` 会自动将其全部关闭。
    - **如何回滚 Clash Verge 配置？**：`install-clash-verge.sh` 每次修改都会在 `~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/`（及 `profiles/` 下）生成带时间戳的 `.bak.<YYYYMMDDHHMMSS>` 备份文件；退出 Clash Verge 后将对应备份文件还原并重启即可。
