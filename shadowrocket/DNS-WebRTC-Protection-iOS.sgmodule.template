@@ -38,14 +38,10 @@ stun-response-ipv6 =
 # Generated from IOS_TAILSCALE_HOSTS in .env via ./scripts/render-modules.sh
 {{IOS_TAILSCALE_HOST_LINES}}
 
-# Override base config's plaintext server:system for Apple/iCloud (both apex & subdomains) and keep Apple CDN on domestic encrypted DoH.
-apple.com = server:https://223.5.5.5/dns-query
+# Override base config's plaintext server:system for *.apple.com and *.icloud.com;
+# other Apple/iCloud CDN domains resolve via 4-IP direct-dns-server automatically.
 *.apple.com = server:https://223.5.5.5/dns-query
-icloud.com = server:https://223.5.5.5/dns-query
 *.icloud.com = server:https://223.5.5.5/dns-query
-*.cdn-apple.com = server:https://223.5.5.5/dns-query
-*.aaplimg.com = server:https://223.5.5.5/dns-query
-*.mzstatic.com = server:https://223.5.5.5/dns-query
 
 [Rule]
 # Route Tailnet traffic via Shadowrocket's built-in TAILSCALE outbound (remove these 3 lines if not using built-in Tailscale).
