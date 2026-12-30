@@ -1,6 +1,8 @@
 # network-privacy-kit
 
-多端（macOS / iOS）网络防泄漏配置套件，支持 **Shadowrocket** 与 **Clash Verge Rev**，并**可选**无缝兼容 **Tailscale + 原生 IPv6** 双栈共存（无需安装 Tailscale 即可完整使用，脚本运行时自动感知）。包含系统守护脚本、Shadowrocket 模块、Clash Verge Rev 全局扩展脚本、一键验收脚本与完整操作文档。
+多端（macOS / iOS）网络防泄漏配置套件，**主要适用于 Claude**（Claude Web / Desktop / Claude Code / API 等 Anthropic 服务）的防泄漏与防直连场景，同时也适用于其他对网络出口纯净度敏感的海外服务（如 OpenAI / ChatGPT、Gemini 等）。
+
+套件提供系统级 DNS / WebRTC / IPv6 防泄漏及 24/7 内核态 Claude/Anthropic 防直连兜底（避免代理断开、休眠唤醒或切网时意外直连暴露真实 IP），支持 **Shadowrocket** 与 **Clash Verge Rev**，并**可选**无缝兼容 **Tailscale + 原生 IPv6** 双栈共存（无需安装 Tailscale 即可完整使用，脚本运行时自动感知）。包含系统守护脚本、Shadowrocket 模块、Clash Verge Rev 全局扩展脚本、一键验收脚本与完整操作文档。
 
 ## 快速开始（AI 助手引导配置）
 
