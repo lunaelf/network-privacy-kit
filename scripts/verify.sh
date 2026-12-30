@@ -132,7 +132,8 @@ done < <(
 
 # Detect proxy client(s)
 SR_CONNECTED=0
-if /usr/sbin/scutil --nc status Shadowrocket 2>/dev/null | /usr/bin/head -n 1 | /usr/bin/grep -qx 'Connected'; then
+sr_status="$(/usr/sbin/scutil --nc status Shadowrocket 2>/dev/null | /usr/bin/awk 'NR==1 { print }' || true)"
+if [[ "$sr_status" == "Connected" ]]; then
   SR_CONNECTED=1
 fi
 
@@ -225,7 +226,7 @@ if [[ "$ANY_VPN_ACTIVE" -eq 0 ]]; then
   warn "No active proxy VPN/TUN detected — connect Shadowrocket or Clash Verge Rev before verifying DNS/IPv6 leak protection."
 else
   for resolver in 9.9.9.9 223.5.5.5; do
-    ans="$(/usr/bin/dig +time=2 +tries=1 "@${resolver}" google.com A +short 2>/dev/null | /usr/bin/head -n 1 || true)"
+    ans="$(/usr/bin/dig +time=2 +tries=2 "@${resolver}" google.com A +short 2>/dev/null | /usr/bin/awk 'NR==1 { print }' || true)"
     if [[ "$ans" == 198.18.* ]]; then
       pass "UDP 53 hijack @${resolver} -> Fake-IP (${ans})"
     elif [[ -n "$ans" ]]; then
